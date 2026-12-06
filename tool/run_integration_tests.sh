@@ -38,9 +38,28 @@ mkdir -p build/report/parts build/report/screenshots
 # Purge stale per-file reporter JSON. A file skipped because the emulator died
 # writes no new JSON, so last run's file would otherwise be parsed by
 # generate_test_report.dart and rendered as a green PASS for a run that never
-# happened. Screenshots are kept (existing images are a useful fallback and are
-# guarded against re-pull), but the parts dir must be empty at the start.
-rm -f build/report/parts/*.json
+# happened. The parts dir must be empty at the start.
+# The per-file logs are purged for the same reason: a stale log would make
+# file_hit_network_failure misread a fresh run as a network failure.
+rm -f build/report/parts/*.json build/report/parts/*.log
+
+# Purge stale screenshots — BOTH on the host and on the device.
+#
+# The host copy used to be kept across runs and pull_screenshots skipped any
+# file that already existed and was non-empty. That made a re-run show the
+# PREVIOUS run's image: a failure in run 4 rendered run 3's screenshot, which
+# hid the real failure and sent the diagnosis in the wrong direction. The
+# device copy has the same problem for a different reason — the emulator is
+# restarted between files, and a killed qemu loses its disk write-back, so the
+# device may still hold an image from an earlier file of THIS run.
+rm -f build/report/screenshots/*.png
+# The device-side cache lives in the app's private storage, so it is only
+# reachable through `run-as` (and only while the app package exists). A
+# failure here is not fatal: the pull just finds nothing to copy.
+adb shell run-as "app.vercel.justaman045.money_control" \
+  rm -rf cache/screenshots 2>/dev/null || true
+adb shell run-as "app.vercel.justaman045.money_control" \
+  mkdir -p cache/screenshots 2>/dev/null || true
 
 # True when the emulator is reachable AND not offline ("adb: device offline"
 # shows up in `adb devices` as the state "offline").
@@ -82,8 +101,47 @@ recover_device() {
 # for a deterministic cold boot). Only useful when a qemu process actually
 # exists to restart; on a truly dead emulator this can revive it, so the caller
 # can retry the current file after a full restart.
+#
+# GPU mode: `swiftshader_indirect` is the emulator's legacy software-renderer
+# alias (it resolves to `swiftshader`; `emulator -help-gpu` on emulator 37
+# still accepts it) and is what CI has always booted with, so it stays the
+# default here too.
+#
+# It is an env var because it is NOT portable: the software renderer
+# segfaults on some desktop graphics stacks. Verified on a workstation with
+# KVM: the emulator died with SIGSEGV before it ever registered with adb, so
+# EVERY remaining file was skipped as "emulator dead" and the run reported
+# "0 failed, 22 skipped" instead of the truth. A machine with a usable GPU
+# must set E2E_GPU_MODE=host — the workflow's emulator-options and this script
+# read the same variable, so the action's launch and these per-file restarts
+# can never disagree.
+E2E_GPU_MODE="${E2E_GPU_MODE:-swiftshader_indirect}"
+
+# Boots one qemu and waits for it to report boot_completed. Returns 0 on
+# success. Split out so restart_emulator can retry a transient boot failure.
+_launch_and_wait() { # avd_name emulator_bin
+  local avd_name="$1"
+  local emulator_bin="$2"
+  nohup "$emulator_bin" -port 5554 -avd "$avd_name" \
+    -no-snapshot -no-window -gpu "$E2E_GPU_MODE" -noaudio -no-boot-anim \
+    -camera-back none -no-metrics -cores 4 >/tmp/emulator-restart.log 2>&1 &
+  # 45*2s (90s) was tuned for CI's headless software-rendered AVD. A real
+  # hardware-accelerated AVD (a developer's own) takes noticeably longer to
+  # reach boot_completed, so it was declared dead while still booting and every
+  # remaining file got skipped. Allow an env-overridable window instead.
+  local boot_tries="${E2E_BOOT_TRIES:-45}"
+  for _ in $(seq 1 "$boot_tries"); do
+    if device_ok && [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
+      echo "Emulator restarted and booted."
+      return 0
+    fi
+    sleep 2
+  done
+  return 1
+}
+
 restart_emulator() {
-  echo "Restarting emulator (fresh qemu process)..."
+  echo "Restarting emulator (fresh qemu process, gpu=$E2E_GPU_MODE)..."
   adb -s emulator-5554 emu kill 2>/dev/null || true
   # Wait for the old process to fully exit and release port 5554.
   for _ in $(seq 1 15); do
@@ -124,20 +182,18 @@ restart_emulator() {
     "$emulator_bin" -list-avds 2>/dev/null | sed 's/^/  /'
     return 1
   fi
-  nohup "$emulator_bin" -port 5554 -avd "$avd_name" \
-    -no-snapshot -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim \
-    -camera-back none -no-metrics -cores 4 >/tmp/emulator-restart.log 2>&1 &
-  # 45*2s (90s) was tuned for CI's headless software-rendered AVD. A real
-  # hardware-accelerated AVD (a developer's own) takes noticeably longer to
-  # reach boot_completed, so it was declared dead while still booting and every
-  # remaining file got skipped. Allow an env-overridable window instead.
-  local boot_tries="${E2E_BOOT_TRIES:-45}"
-  for _ in $(seq 1 "$boot_tries"); do
-    if device_ok && [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
-      echo "Emulator restarted and booted."
+  # Two attempts: a cold boot can lose a race with a dying qemu that still
+  # holds port 5554, and giving up there skipped every remaining file.
+  local attempt
+  for attempt in 1 2; do
+    if _launch_and_wait "$avd_name" "$emulator_bin"; then
       return 0
     fi
-    sleep 2
+    echo "Emulator boot attempt $attempt failed."
+    adb -s emulator-5554 emu kill 2>/dev/null || true
+    sleep 3
+    rm -f "$HOME/.android/avd/$avd_name.avd/multiinstance.lock" \
+          "$HOME/.android/avd/$avd_name.avd/hardware-qemu.ini.lock" 2>/dev/null || true
   done
   echo "Emulator restart failed."
   return 1
@@ -153,14 +209,29 @@ restart_emulator() {
 # Resolving the name (not just pinging an IP) is the check that matters, since
 # plain IP reachability succeeds while DNS is still broken.
 #
+# BOTH hosts are probed. Firestore alone is not enough: the auth endpoint
+# (www.googleapis.com) is a different name and can fail on its own — a run
+# failed with "Failed to connect to www.googleapis.com/2001:4860:4841:400:::443"
+# (an IPv6 route the emulator has no path for) while Firestore resolved fine.
+# Probing only Firestore let that file start and fail 11 minutes later with an
+# "Unhandled auth error" that looked like an app bug.
+#
 # Returns 0 once resolvable; non-zero after [tries] attempts. Callers warn
 # rather than hard-fail, because a genuinely offline device should still run
 # the offline-capable files instead of skipping the whole suite.
 wait_for_connectivity() { # [tries]
   local tries="${1:-15}"
+  local host
   for _ in $(seq 1 "$tries"); do
+    local ok=1
     # `ping -c1 <hostname>` performs both a DNS lookup and a reachability test.
-    if adb shell ping -c 1 -W 2 firestore.googleapis.com >/dev/null 2>&1; then
+    for host in firestore.googleapis.com www.googleapis.com; do
+      if ! adb shell ping -c 1 -W 2 "$host" >/dev/null 2>&1; then
+        ok=0
+        break
+      fi
+    done
+    if [ "$ok" = "1" ]; then
       return 0
     fi
     sleep 2
@@ -182,8 +253,9 @@ ensure_connectivity() {
     echo "Connectivity restored."
     return 0
   fi
-  echo "WARNING: emulator cannot resolve firestore.googleapis.com — Firebase-backed"
-  echo "WARNING: tests in this file will likely fail with NETWORK_REQUEST_FAILED."
+  echo "WARNING: emulator cannot resolve firestore.googleapis.com /"
+  echo "WARNING: www.googleapis.com — Firebase-backed tests in this file will"
+  echo "WARNING: likely fail with NETWORK_REQUEST_FAILED."
   return 1
 }
 
@@ -222,6 +294,10 @@ run_file() {
   # account, which holds real data — an implicit wipe once destroyed 791 live
   # transactions with no restore path. CI sets it explicitly (its accounts are
   # disposable); a developer pointing this at a real account must not.
+  #
+  # The output is teed into a per-file log so a NETWORK/auth-transport failure
+  # can be told apart from a genuine assertion failure (see
+  # file_hit_network_failure). tee keeps the console output live.
   timeout 15m flutter test "$f" -d emulator-5554 --no-uninstall \
     --dart-define=TEST_EMAIL="$email" \
     --dart-define=TEST_PASSWORD="$password" \
@@ -231,20 +307,37 @@ run_file() {
     --dart-define=FIREBASE_API_KEY_WEB="${FIREBASE_API_KEY_WEB:-}" \
     --dart-define=FIREBASE_API_KEY_ANDROID="${FIREBASE_API_KEY_ANDROID:-}" \
     --dart-define=FIREBASE_API_KEY_IOS="${FIREBASE_API_KEY_IOS:-}" \
-    --file-reporter "json:build/report/parts/$name.json"
+    --file-reporter "json:build/report/parts/$name.json" \
+    2>&1 | tee "build/report/parts/$name.log"
+  return "${PIPESTATUS[0]}"
+}
+
+# True when the file's log shows a transport-level failure (the emulator could
+# not reach Firebase) rather than an assertion failure.
+#
+# A freshly (re)booted emulator sometimes has no route to the AUTH endpoint
+# even though Firestore resolves: a run failed with "Failed to connect to
+# www.googleapis.com/2001:4860:4841:400:::443" (an IPv6 route the emulator has
+# no path for) and then reported "Home screen (Total Balance) was not reached.
+# auth=null verified=null uid=null" after eleven minutes — which reads like an
+# app bug but is pure infrastructure. Those files are retried on a fresh qemu
+# exactly like a launch-level failure; a genuine bug fails the retry too.
+file_hit_network_failure() {
+  local name="$1"
+  local log="build/report/parts/$name.log"
+  [ -f "$log" ] || return 1
+  grep -qE 'Unhandled auth error|NETWORK_REQUEST_FAILED|Failed to connect to|Unable to resolve host|auth=null verified=null' "$log"
 }
 
 pull_screenshots() {
   local pkg="app.vercel.justaman045.money_control"
   adb shell run-as "$pkg" ls -1 cache/screenshots 2>/dev/null | while read -r g; do
-    # Skip only files that already exist AND are non-empty. A failed pull used
-    # to leave a 0-byte file that this guard then treated as "already pulled",
-    # so the image was never retried and the report embedded a broken PNG.
-    if [ -s "build/report/screenshots/$g" ]; then
-      continue
-    fi
+    # Always re-pull: the host copy may be from an earlier run (the stale
+    # image masked a real failure), and the device copy is the newer one.
+    #
     # Pull to a temp file first: the redirection creates the destination before
-    # adb runs, so a wedged device would leave an empty file in place.
+    # adb runs, so a wedged device would leave an empty file in place. An
+    # empty pull is discarded and the previous host image is left alone.
     local tmp="build/report/screenshots/.$g.tmp"
     if adb exec-out run-as "$pkg" cat "cache/screenshots/$g" > "$tmp" 2>/dev/null && [ -s "$tmp" ]; then
       mv "$tmp" "build/report/screenshots/$g"
@@ -252,7 +345,7 @@ pull_screenshots() {
       rm -f "$tmp"
     fi
   done
-  echo "--- screenshots pulled so far: $(ls build/report/screenshots 2>/dev/null | wc -l)"
+  echo "--- screenshots pulled so far: $(ls build/report/screenshots/*.png 2>/dev/null | wc -l)"
 }
 
 # Optional subset filter: a space-separated list of `integration_test/` file
@@ -354,11 +447,38 @@ for f in $TEST_FILES; do
       echo "FAIL: $name (emulator restart failed after launch-level failure — treating emulator as dead; remaining files will be skipped fast)."
     fi
   elif device_ok; then
-    # Device reachable and the run produced real test events → this is a
-    # genuine test failure, not emulator loss.
-    FLUTTER_EXIT=1
-    FAIL_COUNT=$((FAIL_COUNT + 1))
-    echo "FAIL: $name (test failure, device reachable — no retry)."
+    # Device reachable and the run produced real test events. Before calling
+    # it a genuine test failure, check whether the log shows a transport-level
+    # failure (the emulator could not reach Firebase): those are retried on a
+    # fresh qemu, exactly like a launch-level failure.
+    if file_hit_network_failure "$name"; then
+      echo "FAIL: $name (network/auth transport failure — restarting emulator and retrying once)."
+      if restart_emulator; then
+        pull_screenshots
+        RC2=0
+        run_file "$f" "$name" || RC2=$?
+        if [ "$RC2" -eq 0 ]; then
+          PASS_COUNT=$((PASS_COUNT + 1))
+          echo "PASS on network-retry: $name"
+        else
+          FLUTTER_EXIT=1
+          FAIL_COUNT=$((FAIL_COUNT + 1))
+          echo "FAIL on network-retry: $name"
+        fi
+      else
+        EMULATOR_DEAD=1
+        DEAD_SINCE="$name"
+        FLUTTER_EXIT=1
+        FAIL_COUNT=$((FAIL_COUNT + 1))
+        echo "FAIL: $name (emulator restart failed after a network failure — treating emulator as dead; remaining files will be skipped fast)."
+      fi
+    else
+      # Device reachable and the run produced real test events → this is a
+      # genuine test failure, not emulator loss.
+      FLUTTER_EXIT=1
+      FAIL_COUNT=$((FAIL_COUNT + 1))
+      echo "FAIL: $name (test failure, device reachable — no retry)."
+    fi
   else
       echo "FAIL: $name (device offline — attempting one recovery + retry)."
       if recover_device; then

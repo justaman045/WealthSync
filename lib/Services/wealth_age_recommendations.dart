@@ -62,18 +62,6 @@ class WealthAgeRecommendations {
   /// Recommended order phase for a card key (1 = start here … 3 = advanced).
   static int phaseFor(String key) => _phaseByKey[key] ?? 2;
 
-  static String phaseName(int phase) => switch (phase) {
-        1 => 'Start here',
-        2 => 'Build wealth',
-        _ => 'Advanced',
-      };
-
-  static String phaseSubtitle(int phase) => switch (phase) {
-        1 => 'Emergency fund, protection and paying off debt come first.',
-        2 => 'Long-term growth and retirement accumulation for the long run.',
-        _ => 'Diversifiers for when your foundation is solid.',
-      };
-
   static IconData phaseIcon(int phase) => switch (phase) {
         1 => Icons.shield_outlined,
         2 => Icons.trending_up_rounded,

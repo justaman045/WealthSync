@@ -50,11 +50,11 @@ void main() {
     // Enter Wrong Credentials
     print('Testing Invalid Credentials...');
     final emailInput = find.byType(TextField).at(0);
-    await tester.enterText(emailInput, 'wrong_user@test.com');
+    await enterTextInField(tester, emailInput, 'wrong_user@test.com');
     await pumpAndSettleSafe(tester);
 
     final passwordInput = find.byType(TextField).at(1);
-    await tester.enterText(passwordInput, 'wrong_pass');
+    await enterTextInField(tester, passwordInput, 'wrong_pass');
     await pumpAndSettleSafe(tester);
 
     // Dismiss keyboard so the Sign In button is not covered.

@@ -751,6 +751,39 @@ void main() {
       expect(r.salaryWindowEmpty, false);
     });
 
+    test('a salary dated in the future is not counted yet', () {
+      // A salary scheduled for later in the first week has not been received
+      // yet. Counting it inflated the expected income (and the daily limit)
+      // for the whole month — `incomeByMonth` already excluded future rows,
+      // the salary-window sum did not.
+      final now = DateTime.now();
+      final future = now.add(const Duration(days: 2));
+      final r = computeExpectedIncome(
+        allTx: [income(71000, future)],
+        uid: 'me',
+        mode: IncomeMode.autoSalaryWindow,
+        manualMonthly: 0,
+        now: now,
+      );
+      expect(r.expectedIncome, 0);
+      expect(r.salaryWindowEmpty, true);
+    });
+
+    test('a future salary does not join a real one already received', () {
+      final now = DateTime.now();
+      final paid = DateTime(now.year, now.month, 2);
+      final future = now.add(const Duration(days: 2));
+      final r = computeExpectedIncome(
+        allTx: [income(71000, paid), income(50000, future)],
+        uid: 'me',
+        mode: IncomeMode.autoSalaryWindow,
+        manualMonthly: 0,
+        now: now,
+      );
+      expect(r.expectedIncome, closeTo(71000, 0.01));
+      expect(r.salaryWindowEmpty, false);
+    });
+
     test('a manual value does not leak into salary-window mode', () {
       // manualMonthly is only consulted in IncomeMode.manual.
       final r = computeExpectedIncome(

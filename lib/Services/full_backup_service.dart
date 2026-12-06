@@ -11,6 +11,7 @@ import 'package:money_control/Services/app_analytics.dart';
 import 'package:money_control/Services/backup_cipher.dart';
 import 'package:money_control/Services/cache_service.dart';
 import 'package:money_control/Services/user_service.dart';
+import 'package:money_control/Utils/storage_name.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:universal_io/io.dart';
 
@@ -656,7 +657,13 @@ class FullBackupService {
   /// Where the automatic snapshot is kept on the device.
   static Future<File> _snapshotFile(String email) async {
     final dir = await _snapshotDir();
-    return File('${dir.path}/full_${_safeName(email)}.json');
+    return File('${dir.path}/${debugSnapshotFileName(email)}');
+  }
+
+  /// The snapshot's file before the collision fix.
+  static Future<File> _legacySnapshotFile(String email) async {
+    final dir = await _snapshotDir();
+    return File('${dir.path}/full_${_legacySafeName(email)}.json');
   }
 
   /// How long a dated safety copy is kept before it is pruned.
@@ -670,14 +677,42 @@ class FullBackupService {
 
   static Future<File> _safetyCopyFile(String email, DateTime day) async {
     final dir = await _snapshotDir();
+    return File('${dir.path}/${debugSafetyCopyFileName(email, day)}');
+  }
+
+  /// The file name of the live snapshot for [email].
+  ///
+  /// The storage name carries a digest of the full address, so it cannot be
+  /// hardcoded in a test without the test drifting from the service.
+  @visibleForTesting
+  static String debugSnapshotFileName(String email) =>
+      'full_${_safeName(email)}.json';
+
+  /// The file name of the dated safety copy for [email] taken on [day].
+  @visibleForTesting
+  static String debugSafetyCopyFileName(String email, DateTime day) {
     final stamp = '${day.year.toString().padLeft(4, '0')}-'
         '${day.month.toString().padLeft(2, '0')}-'
         '${day.day.toString().padLeft(2, '0')}';
-    return File('${dir.path}/full_${_safeName(email)}_$stamp.json');
+    return 'full_${_safeName(email)}_$stamp.json';
   }
 
-  static String _safeName(String email) =>
+  /// The readable, filesystem-safe part of a storage name.
+  ///
+  /// NOT injective on its own: `a.b@c.com` and `a_b@c.com` both become
+  /// `a_b_c_com`. It is only ever used together with the digest below.
+  static String _legacySafeName(String email) =>
       email.replaceAll(RegExp(r'[^a-zA-Z0-9]'), '_');
+
+  /// The collision-free storage name for [email].
+  ///
+  /// The readable part alone collapsed distinct accounts onto one file, so
+  /// one account's snapshot overwrote the other's. The digest of the full
+  /// address makes the name unique per account, and the separator (`~`) is
+  /// outside the readable alphabet so one account's file prefix can never
+  /// match another account's files.
+  static String _safeName(String email) =>
+      uniqueStorageName(_legacySafeName(email), email);
 
   static Future<Directory> _snapshotDir() async {
     final override = snapshotDirOverride;
@@ -691,18 +726,32 @@ class FullBackupService {
   }
 
   /// Dated safety copies for [email], newest first.
+  ///
+  /// Both the current and the pre-collision-fix naming are matched, so the
+  /// safety copies an older install wrote are still found.
+  ///
+  /// The match is on the WHOLE file name — prefix + the ISO date + the
+  /// extension — not on the prefix alone. The legacy prefix was not unique:
+  /// the account `a@b.com` used the prefix `full_a_b_com_`, which is also
+  /// the prefix of the account `a@b.com_xyz`'s legacy copies
+  /// (`full_a_b_com_xyz_2026-01-01.json`). Requiring the date right after
+  /// the prefix keeps the two apart.
   static Future<List<File>> _safetyCopies(String email) async {
     final dir = await _snapshotDir();
-    final prefix = 'full_${_safeName(email)}_';
+    final patterns = <RegExp>[
+      RegExp('^${RegExp.escape('full_${_safeName(email)}_')}'
+          r'\d{4}-\d{2}-\d{2}\.json$'),
+      RegExp('^${RegExp.escape('full_${_legacySafeName(email)}_')}'
+          r'\d{4}-\d{2}-\d{2}\.json$'),
+    ];
     final files = <File>[];
     try {
       if (!await dir.exists()) return files;
       await for (final entity in dir.list()) {
         if (entity is! File) continue;
         final name = entity.uri.pathSegments.last;
-        if (name.startsWith(prefix) && name.endsWith('.json')) {
-          files.add(entity);
-        }
+        if (!name.endsWith('.json')) continue;
+        if (patterns.any((p) => p.hasMatch(name))) files.add(entity);
       }
     } catch (e) {
       debugPrint('[FullBackupService] safety copy listing failed: $e');
@@ -751,18 +800,21 @@ class FullBackupService {
     }
   }
 
-  /// Writes the automatic snapshot for [email], keeping the *larger* of the
-  /// new and the stored snapshot.
+  /// Writes the automatic snapshot for [email], keeping the *more complete* of
+  /// the new and the stored snapshot.
   ///
-  /// A snapshot that holds fewer documents than the one already on disk means
+  /// A snapshot that is missing documents the stored one still has means
   /// something was deleted. Overwriting then would destroy the only complete
   /// copy — the same trap the local transaction mirror fell into — so the
-  /// larger snapshot wins.
+  /// stored snapshot wins. The comparison is by document identity, not by
+  /// count: a mass deletion immediately followed by an equal number of new
+  /// rows leaves the count unchanged, and a count-only guard then overwrote
+  /// the only complete copy.
   ///
   /// The payload is sealed with [BackupCipher] before it is written: this file
   /// is a copy of *every* collection, which makes it the most sensitive
-  /// artifact on the device. A missing keystore degrades to plaintext rather
-  /// than to no snapshot at all.
+  /// artifact on the device. A missing keystore FAILS CLOSED — the plaintext
+  /// write is refused and the previous sealed snapshot is kept.
   static Future<bool> writeLocalSnapshot(BackupArchive archive) async {
     final email = archive.email;
     if (email.isEmpty) return false;
@@ -774,9 +826,12 @@ class FullBackupService {
       final existing = raw == null ? null : await BackupCipher.open(raw);
 
       if (existing != null) {
-        final existingCount = _documentCountOf(existing);
-        if (existingCount > archive.documentCount) {
-          // The stored snapshot is more complete — keep it.
+        final existingKeys = _archiveDocumentKeys(existing);
+        final nextKeys = _archiveDocumentKeysOf(archive);
+        // The stored snapshot holds documents the new one is missing —
+        // something was deleted, so the stored snapshot is the more complete
+        // copy and is kept.
+        if (!existingKeys.every(nextKeys.contains)) {
           return false;
         }
       }
@@ -817,19 +872,57 @@ class FullBackupService {
   /// throwing — the Firestore copy is the authoritative one. When the live file
   /// is unreadable, the newest dated safety copy is used instead, so one bad
   /// write cannot hide a week of good snapshots behind it.
+  ///
+  /// The pre-collision-fix locations (the legacy snapshot file and the legacy
+  /// safety copies) are only used when the archive SAYS it belongs to this
+  /// account. Their storage name is not unique per account — `a.b@c.com` and
+  /// `a_b@c.com` both became `a_b_c_com` — so one account's snapshot can sit
+  /// under another account's name. The archive records the address it was
+  /// taken from, so ownership is a field comparison.
   static Future<BackupArchive?> readLocalSnapshot(String email) async {
     try {
       final live = await _readArchiveFile(await _snapshotFile(email));
       if (live != null) return live;
+      // A snapshot written before the collision fix lives under the old name.
+      final legacy = await _readArchiveFile(await _legacySnapshotFile(email));
+      if (legacy != null && _archiveBelongsTo(legacy, email)) return legacy;
       for (final file in await _safetyCopies(email)) {
         final archive = await _readArchiveFile(file);
-        if (archive != null) return archive;
+        if (archive == null) continue;
+        if (_isLegacySnapshotName(email, _fileName(file)) &&
+            !_archiveBelongsTo(archive, email)) {
+          continue;
+        }
+        return archive;
       }
       return null;
     } catch (e) {
       debugPrint('[FullBackupService] local snapshot read failed: $e');
       return null;
     }
+  }
+
+  /// Whether [archive] was taken from [email].
+  ///
+  /// The archive records the address it was taken from. An archive with no
+  /// recorded address cannot be attributed, so it is not claimed either — an
+  /// unattributable file is exactly the file that might belong to a colliding
+  /// address.
+  static bool _archiveBelongsTo(BackupArchive archive, String email) =>
+      archive.email.isNotEmpty && archive.email == email;
+
+  /// The file name of [file].
+  static String _fileName(File file) => file.uri.pathSegments.last;
+
+  /// Whether [name] uses the pre-collision-fix naming for [email].
+  ///
+  /// The legacy name is not unique per account, so a file under it may hold
+  /// another account's snapshot and must be proven to belong to this one
+  /// before it is used or deleted.
+  static bool _isLegacySnapshotName(String email, String name) {
+    final currentPrefix = 'full_${_safeName(email)}_';
+    if (name.startsWith(currentPrefix)) return false;
+    return name.startsWith('full_${_legacySafeName(email)}_');
   }
 
   static Future<BackupArchive?> _readArchiveFile(File file) async {
@@ -849,12 +942,28 @@ class FullBackupService {
   /// Called from the account-deletion and data-erase flows: a full copy of
   /// every collection surviving "delete all my data" would defeat the whole
   /// request. Best-effort — the account is already gone at that point.
+  ///
+  /// The pre-collision-fix locations are only deleted when the archive says it
+  /// belongs to this account. Their name is not unique per account, so an
+  /// unclaimed legacy file may be another account's only snapshot, and
+  /// deleting it would destroy data that has nowhere else to live.
   static Future<void> clearLocalSnapshot(String email) async {
     if (email.isEmpty || kIsWeb) return;
     try {
       final file = await _snapshotFile(email);
       if (await file.exists()) await file.delete();
+      final legacy = await _legacySnapshotFile(email);
+      if (await legacy.exists()) {
+        final archive = await _readArchiveFile(legacy);
+        if (archive != null && _archiveBelongsTo(archive, email)) {
+          await legacy.delete();
+        }
+      }
       for (final copy in await _safetyCopies(email)) {
+        if (_isLegacySnapshotName(email, _fileName(copy))) {
+          final archive = await _readArchiveFile(copy);
+          if (archive == null || !_archiveBelongsTo(archive, email)) continue;
+        }
         await copy.delete();
       }
     } catch (e) {
@@ -868,21 +977,53 @@ class FullBackupService {
     return snapshot != null && snapshot.documentCount > 0;
   }
 
-  /// Number of documents in a serialized archive, without a full parse.
-  static int _documentCountOf(String payload) {
+  /// The identity of every document in a serialized archive: collection name
+  /// plus document id.
+  ///
+  /// Empty when the payload cannot be parsed — an unreadable snapshot is not
+  /// evidence of anything and must not block a fresh write.
+  static Set<String> _archiveDocumentKeys(String payload) {
     try {
       final decoded = jsonDecode(payload);
-      if (decoded is! Map) return 0;
+      if (decoded is! Map) return <String>{};
       final collections = decoded['collections'];
-      if (collections is! Map) return 0;
-      var total = 0;
-      for (final value in collections.values) {
-        if (value is List) total += value.length;
-      }
-      return total;
+      if (collections is! Map) return <String>{};
+      final keys = <String>{};
+      collections.forEach((name, value) {
+        if (value is! List) return;
+        for (final item in value) {
+          if (item is! Map) continue;
+          keys.add(
+            _archiveDocumentKey(name.toString(), Map<String, dynamic>.from(item)),
+          );
+        }
+      });
+      return keys;
     } catch (_) {
-      return 0;
+      return <String>{};
     }
+  }
+
+  /// The identity of every document in an archive object.
+  static Set<String> _archiveDocumentKeysOf(BackupArchive archive) {
+    final keys = <String>{};
+    archive.collections.forEach((name, docs) {
+      for (final doc in docs) {
+        keys.add(_archiveDocumentKey(name, doc));
+      }
+    });
+    return keys;
+  }
+
+  /// The identity of one archived document: collection + Firestore id, or the
+  /// document's own content when the id is missing (a hand-edited file).
+  static String _archiveDocumentKey(
+    String collection,
+    Map<String, dynamic> doc,
+  ) {
+    final id = doc[BackupArchive.idField]?.toString() ?? '';
+    if (id.isNotEmpty) return '$collection/$id';
+    return '$collection/!${doc.toString()}';
   }
 
   // ============================

@@ -29,9 +29,9 @@ void main() {
     await pumpAndSettleSafe(tester);
 
     // Fill amount + name.
-    await tester.enterText(find.widgetWithText(TextField, '0.00'), '150');
+    await enterTextInField(tester, find.widgetWithText(TextField, '0.00'), '150');
     await pumpAndSettleSafe(tester);
-    await tester.enterText(find.widgetWithText(TextField, 'Enter name'), 'Test Lunch');
+    await enterTextInField(tester, find.widgetWithText(TextField, 'Enter name'), 'Test Lunch');
     await pumpAndSettleSafe(tester);
 
     // Dismiss keyboard and submit.

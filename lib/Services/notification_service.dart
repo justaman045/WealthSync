@@ -29,14 +29,107 @@ class NotificationService {
     const AndroidInitializationSettings initializationSettingsAndroid =
         AndroidInitializationSettings('@mipmap/ic_launcher');
 
-    // iOS settings can be added here
+    // iOS settings are REQUIRED, not optional: the plugin throws
+    // `ArgumentError('iOS settings must be set when targeting iOS platform.')`
+    // when they are missing. The app only supplied the Android ones, so on
+    // iOS the plugin initialisation threw inside `mainCommon` — before
+    // `runApp` — and the app never painted a screen.
+    //
+    // The permission is NOT requested here: the prompt is shown explicitly
+    // (see [requestPermission]) so it appears in context rather than at
+    // startup. iOS silently drops every notification until the user grants
+    // it, so [requestPermission] must run for the feature to work at all.
+    const DarwinInitializationSettings initializationSettingsDarwin =
+        DarwinInitializationSettings(
+      requestAlertPermission: false,
+      requestBadgePermission: false,
+      requestSoundPermission: false,
+    );
+
     const InitializationSettings initializationSettings =
-        InitializationSettings(android: initializationSettingsAndroid);
+        InitializationSettings(
+          android: initializationSettingsAndroid,
+          iOS: initializationSettingsDarwin,
+        );
 
     await _notificationsPlugin.initialize(
       initializationSettings,
       onDidReceiveNotificationResponse: onDidReceiveNotificationResponse,
     );
+  }
+
+  /// Asks the platform for permission to post notifications.
+  ///
+  /// Android 13+ needs `POST_NOTIFICATIONS`; iOS needs the alert/badge/sound
+  /// grant. Both are one-shot system prompts — a denied request is not asked
+  /// again, so the app treats a refusal as "no notifications" rather than
+  /// retrying on every launch.
+  ///
+  /// Returns whether the permission is granted.
+  static Future<bool> requestPermission() async {
+    try {
+      if (kIsWeb) return false;
+      final plugin = FlutterLocalNotificationsPlugin();
+      if (defaultTargetPlatform == TargetPlatform.android) {
+        final android = plugin.resolvePlatformSpecificImplementation<
+          AndroidFlutterLocalNotificationsPlugin
+        >();
+        return await android?.requestNotificationsPermission() ?? false;
+      }
+      if (defaultTargetPlatform == TargetPlatform.iOS) {
+        final ios = plugin.resolvePlatformSpecificImplementation<
+          IOSFlutterLocalNotificationsPlugin
+        >();
+        return await ios?.requestPermissions(
+              alert: true,
+              badge: true,
+              sound: true,
+            ) ??
+            false;
+      }
+      return false;
+    } catch (e) {
+      debugPrint('Notification permission request failed: $e');
+      return false;
+    }
+  }
+
+  /// Whether a notification may be posted.
+  ///
+  /// Three independent switches can suppress one:
+  ///   * the **admin kill switch** — a `hidden` `notifications` feature flag;
+  ///   * the **master toggle** — Settings → General → Notifications;
+  ///   * the **per-channel toggle** — one mute per channel.
+  ///
+  /// Pure on purpose. A missing check means a muted notification still
+  /// reaches the user, which is exactly the bug a user reports as "I turned
+  /// it off and it still fired".
+  ///
+  /// Missing preference keys default to *on*, so an install that predates a
+  /// switch keeps working.
+  static bool notificationAllowed({
+    required bool masterEnabled,
+    required bool channelEnabled,
+    bool featureHidden = false,
+  }) =>
+      !featureHidden && masterEnabled && channelEnabled;
+
+  /// Test seam: replaces the platform post and the Firestore history write.
+  ///
+  /// `null` = post for real. Set it to observe what the service WOULD post
+  /// without a plugin, an Android channel or a Firebase app.
+  @visibleForTesting
+  static Future<void> Function({
+    required String title,
+    required String body,
+    required String channelId,
+    String? payload,
+  })? postOverride;
+
+  /// Clears the test seam. Called by the tests' tear-down.
+  @visibleForTesting
+  static void resetForTest() {
+    postOverride = null;
   }
 
   static Future<void> showNotification({
@@ -73,15 +166,29 @@ class NotificationService {
   }) async {
     // Kill-switch: a `hidden` notifications flag (admin) suppresses ALL
     // notification posting — no display and no Firestore history entry.
-    if (Get.isRegistered<FeatureFlagService>() &&
-        FeatureFlagService.to.isHidden('notifications')) {
-      return;
-    }
+    final featureHidden = Get.isRegistered<FeatureFlagService>() &&
+        FeatureFlagService.to.isHidden('notifications');
+
     // User prefs: master toggle + per-channel toggle (Settings → General →
     // Notifications). Missing keys default to on so old installs keep working.
     final prefs = await SharedPreferences.getInstance();
-    if (!(prefs.getBool(notificationsMasterEnabledKey) ?? true)) return;
-    if (!(prefs.getBool(notificationChannelEnabledKey(channelId)) ?? true)) {
+    final allowed = notificationAllowed(
+      masterEnabled: prefs.getBool(notificationsMasterEnabledKey) ?? true,
+      channelEnabled:
+          prefs.getBool(notificationChannelEnabledKey(channelId)) ?? true,
+      featureHidden: featureHidden,
+    );
+    if (!allowed) return;
+
+    // Test seam: observe the post without a plugin or a Firebase app.
+    final override = postOverride;
+    if (override != null) {
+      await override(
+        title: title,
+        body: body,
+        channelId: channelId,
+        payload: payload,
+      );
       return;
     }
 
@@ -99,6 +206,14 @@ class NotificationService {
 
     NotificationDetails platformChannelSpecifics = NotificationDetails(
       android: androidPlatformChannelSpecifics,
+      // iOS needs its own presentation details: without them the plugin
+      // sends no platform specifics and the notification is delivered with
+      // the bare defaults (no title/body presentation on some iOS versions).
+      iOS: const DarwinNotificationDetails(
+        presentAlert: true,
+        presentBadge: true,
+        presentSound: true,
+      ),
     );
 
     await _notificationsPlugin.show(

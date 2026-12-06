@@ -76,6 +76,7 @@ class _OtherItemsScreenState extends State<OtherItemsScreen> {
                     _controller.transactions,
                     uid: user.uid,
                     month: now,
+                    now: now,
                     treatmentOverrides:
                         buildTreatmentOverrides(_controller.categories),
                   );

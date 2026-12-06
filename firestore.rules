@@ -74,15 +74,47 @@ service cloud.firestore {
     // SMS import transactions: senderId = uid with recipientId = 'External'
     // (debit), or recipientId = uid with senderId = 'External' (credit).
     // Always include smsDedupeKey to identify imported rows.
+    //
+    // The amount sign must agree with the direction: a debit is a negative
+    // amount, a credit a positive one. Without that pairing the branch also
+    // accepted a POSITIVE amount sent by the user (an income booked as an
+    // expense) and a NEGATIVE amount received by the user (an expense booked
+    // as income) — the exact sign inversion that breaks budget aggregation and
+    // the daily-limit split. The plain `validTransaction` branch cannot cover
+    // these rows: it requires the empty-string counterparty, not 'External'.
     function isSmsImport(d) {
       return d.keys().hasAll(['amount', 'date', 'senderId', 'recipientId', 'smsDedupeKey'])
           && d.amount is number
           && d.amount != 0
           && d.date is timestamp
           && (
-            (d.senderId == request.auth.uid && d.recipientId == 'External')
-            || (d.recipientId == request.auth.uid && d.senderId == 'External')
+            (d.senderId == request.auth.uid && d.recipientId == 'External' && d.amount < 0)
+            || (d.recipientId == request.auth.uid && d.senderId == 'External' && d.amount > 0)
           );
+    }
+
+    // Recurring-payment rows (auto-pay and manual "Mark as paid").
+    //
+    // These are expenses paid to an external merchant, so the counterparty is
+    // the 'External' sentinel instead of the empty string the plain expense
+    // shape uses — and they carry no smsDedupeKey, so `isSmsImport` does not
+    // cover them either. Without this branch the whole recurring feature was
+    // denied by the rules: the auto-pay background job, "Mark as paid" and
+    // the backfill that links an existing auto-payment row all failed with
+    // PERMISSION_DENIED, and the failure was swallowed as a "fallback" write
+    // that failed the same way.
+    //
+    // The row is still the caller's own: senderId must be their uid and the
+    // amount must be negative. Idempotency comes from the deterministic
+    // transaction id (`rec_<paymentId>_<cycleKey>`), not from a dedupe key.
+    function isExternalExpense(d) {
+      return d.keys().hasAll(['amount', 'date', 'senderId', 'recipientId'])
+          && d.amount is number
+          && d.amount < 0
+          && d.date is timestamp
+          && d.senderId is string
+          && d.senderId == request.auth.uid
+          && d.recipientId == 'External';
     }
 
     // The explicit "delete all my data" reset. The profile is rewritten with
@@ -139,10 +171,30 @@ service cloud.firestore {
     // app's cancel/expire writes do. Anything later is a grant, and grants need
     // a claim (isClaimPayout) or a referral code this profile applied
     // (isReferralApplication).
+    //
+    // Two cases beyond the plain "move earlier":
+    //
+    //  * The marker may never be REMOVED. The client derives "this profile has
+    //    already had a trial" from the presence of trialEndDate, so dropping it
+    //    would make `isTrialStart` grant a second 7-day trial.
+    //
+    //  * A profile with no trial on record may be given an ALREADY-EXPIRED
+    //    timestamp. "Cancel subscription" always stamps a past trialEndDate so
+    //    the local and server views agree; on a Pro profile there was no trial
+    //    to shrink, and the old comparison (against 1970) rejected the write —
+    //    so cancelling a real subscription was denied by the rules. A past
+    //    timestamp grants nothing, and the 5-minute slack only absorbs client
+    //    clock skew.
     function isTrialShrink() {
-      let old = resource.data.get('trialEndDate', timestamp.date(1970, 1, 1));
+      let old = resource.data.get('trialEndDate', null);
       let end = request.resource.data.get('trialEndDate', null);
-      return end is timestamp && end.toMillis() <= old.toMillis();
+      // The marker may never be removed (see above), so `end` must be a
+      // timestamp. With a trial on record it may only move earlier; without
+      // one it may only be an already-expired timestamp.
+      return end is timestamp
+          && (old == null
+              ? end.toMillis() <= request.time.toMillis() + (5 * 60 * 1000)
+              : end.toMillis() <= old.toMillis());
     }
 
     // Owner update of their own profile. Blocks self-admin and self-referral
@@ -286,19 +338,31 @@ service cloud.firestore {
       // half-deleted account behind. The uid must be the caller's own: a marker
       // replayed against a different account (same email, new uid — delete then
       // sign up again) must not be able to finish/erase that account.
-      // Delete is allowed so the stale tombstone can be cleared, and there is
-      // deliberately no update branch.
+      // Delete is allowed so the stale tombstone can be cleared.
+      //
+      // The marker is re-writable BY THE SAME OWNER. A `set()` on an existing
+      // document is an update in the rules engine, so a write-once marker made
+      // the account permanently undeletable: the first attempt wrote the
+      // marker and then failed part-way, and every retry was rejected at the
+      // very first step ("Failed to prepare account deletion for recovery").
+      // The uid may not change, so this cannot hand a tombstone to another
+      // account or move it onto one.
       match /meta/deletion {
         allow read, delete: if isOwner(userEmail);
         allow create: if isOwner(userEmail)
             && request.resource.data.keys().hasOnly(['uid', 'startedAt'])
             && request.resource.data.uid == request.auth.uid
             && request.resource.data.startedAt is timestamp;
+        allow update: if isOwner(userEmail)
+            && request.resource.data.keys().hasOnly(['uid', 'startedAt'])
+            && request.resource.data.uid == request.auth.uid
+            && resource.data.uid == request.auth.uid
+            && request.resource.data.startedAt is timestamp;
       }
 
       match /transactions/{txId} {
         allow read: if isOwner(userEmail) || isAdmin();
-        allow write: if isOwner(userEmail) && (request.method == 'delete' || validTransaction() || isSmsImport(request.resource.data));
+        allow write: if isOwner(userEmail) && (request.method == 'delete' || validTransaction() || isSmsImport(request.resource.data) || isExternalExpense(request.resource.data));
       }
 
       match /categories/{catId} {
@@ -441,8 +505,16 @@ service cloud.firestore {
           )
         )
       );
+      // Deleting a code releases it when the account is deleted. The document
+      // may already be gone (the code was never created, or it was released in
+      // an earlier attempt), and `resource.data` is null for a missing
+      // document — reading a field off it errors and the rule denies. The
+      // account-deletion flow then failed on a cleanup step that had nothing
+      // left to clean up. A missing document is therefore allowed (deleting it
+      // is a no-op); an existing one still needs the caller to own it.
       allow delete: if request.auth != null
-                    && (resource.data.get('ownerUid', '') == request.auth.uid
+                    && (resource == null
+                        || resource.data.get('ownerUid', '') == request.auth.uid
                         || resource.data.get('owner', '') == request.auth.token.email);
     }
 

@@ -356,20 +356,23 @@ class WealthService {
       Map<String, double> categoryExpenses = {};
 
       for (var tx in recentTx) {
-        final amount = tx.amount.abs();
         final monthKey = tx.date.year * 100 + tx.date.month;
 
         if (tx.recipientId == user.uid) {
           // Refunds/transfers arrive shaped like income but are the user's own
           // money coming back; counting them inflates the savings rate.
           if (isNonIncomeCategory(tx.category)) continue;
-          totalIncome += tx.total.abs();
+          // `netIncome`: the TDS withheld at source never landed, so the
+          // savings rate has to be computed on what actually arrived.
+          totalIncome += tx.netIncome;
           incomeMonths.add(monthKey);
         } else if (tx.senderId == user.uid) {
-          totalExpense += amount;
+          // `netExpense`: the tax charged on a purchase left the account too.
+          // Leaving it out overstated "saved" by exactly the tax paid.
+          totalExpense += tx.netExpense;
           expenseMonths.add(monthKey);
           final cat = tx.category ?? 'Uncategorized';
-          categoryExpenses[cat] = (categoryExpenses[cat] ?? 0) + amount;
+          categoryExpenses[cat] = (categoryExpenses[cat] ?? 0) + tx.netExpense;
         }
       }
 
@@ -553,7 +556,9 @@ class WealthService {
       double totalExpense = 0;
       for (var tx in transactions) {
         if (tx.senderId == user.uid && tx.date.isAfter(threeMonthsAgo)) {
-          totalExpense += tx.amount.abs();
+          // `netExpense`: the baseline this feeds is "what you spend", and
+          // the tax charged on a purchase is part of what left the account.
+          totalExpense += tx.netExpense;
         }
       }
 

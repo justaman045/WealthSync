@@ -75,14 +75,38 @@ void main() {
 
     final cardName = uniqueName('HDFC Card');
     await tapWhenVisible(tester, find.text('Add Card'));
-    await createAssetEntry(
+    await waitFor(tester, find.text('Add Credit Card'));
+
+    // A card without a credit limit cannot be saved (there is no available
+    // balance to derive from it). The sheet must stay open and say so: it
+    // used to close as if the card had been created while nothing was
+    // written, so the card silently vanished.
+    await enterTextInField(
       tester,
-      sheetTitle: 'Add Credit Card',
-      fieldValues: {
-        'Card / Bank name': cardName,
-        'Outstanding balance': '25000',
-      },
+      find.widgetWithText(TextField, 'Card / Bank name'),
+      cardName,
     );
+    await enterTextInField(
+      tester,
+      find.widgetWithText(TextField, 'Outstanding balance'),
+      '25000',
+    );
+    await tapWhenVisible(tester, find.text(AppStrings.save));
+    await pumpReal(tester, const Duration(seconds: 1));
+    expect(
+      find.text('Add Credit Card'),
+      findsOneWidget,
+      reason: 'a rejected entry must keep the sheet open, not close it as if saved',
+    );
+
+    // Now fill the limit and save for real.
+    await enterTextInField(
+      tester,
+      find.widgetWithText(TextField, 'Credit limit'),
+      '50000',
+    );
+    await tapWhenVisible(tester, find.text(AppStrings.save));
+    await waitForGone(tester, find.text('Add Credit Card'));
 
     await waitFor(tester, find.text(cardName));
     await deleteCurrentEntry(tester);

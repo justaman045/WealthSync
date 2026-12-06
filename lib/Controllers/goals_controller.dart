@@ -53,12 +53,47 @@ class GoalsController extends GetxController {
   double get emergencyFundCashOutsideBank =>
       emergencyFundGoal?.cashOutsideBank ?? 0.0;
 
+  /// Watchers that keep the savings plan in step with its inputs. The plan is
+  /// derived from this month's expected income, so it must follow every source
+  /// that can change it — a salary credited after the first pass, or the user
+  /// switching the income mode. Without these the plan stayed frozen at
+  /// whatever the first computation saw and could show "No income detected"
+  /// for an account that had a salary.
+  Worker? _incomeWorker;
+  Worker? _manualIncomeWorker;
+  Worker? _transactionsWorker;
+
   @override
   void onInit() {
     super.onInit();
     _loadFromCache();
     _fetchFromFirestore();
     _computeSavingsPlan();
+    _watchIncomeSources();
+  }
+
+  void _watchIncomeSources() {
+    final txCtrl = Get.isRegistered<TransactionController>()
+        ? Get.find<TransactionController>()
+        : null;
+    if (txCtrl != null) {
+      _transactionsWorker = debounce(
+        txCtrl.transactions,
+        (_) => _computeSavingsPlan(),
+        time: const Duration(milliseconds: 400),
+      );
+    }
+    _incomeWorker = ever(IncomeSettings.mode, (_) => _computeSavingsPlan());
+    _manualIncomeWorker =
+        ever(IncomeSettings.manualMonthly, (_) => _computeSavingsPlan());
+  }
+
+  @override
+  void onClose() {
+    _transactionsWorker?.dispose();
+    _incomeWorker?.dispose();
+    _manualIncomeWorker?.dispose();
+    super.onClose();
   }
 
   Future<void> _computeSavingsPlan() async {

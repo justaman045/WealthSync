@@ -107,19 +107,38 @@ class _AuthScreenState extends State<AuthScreen> {
       await Future.delayed(const Duration(seconds: 2));
       goBack();
     } on FirebaseAuthException catch (e) {
-      AuthController.signupInProgress = false;
+      await _abandonSession();
       if (!mounted) return;
       setState(() {
         _isLoading = false;
         _errorMessage = friendlyAuthError(e);
       });
     } catch (e) {
-      AuthController.signupInProgress = false;
+      await _abandonSession();
       if (!mounted) return;
       setState(() {
         _isLoading = false;
         _errorMessage = 'Sign up failed';
       });
+    }
+  }
+
+  /// Ends a half-finished signup.
+  ///
+  /// `createUserWithEmailAndPassword` signs the new account in straight away,
+  /// so any failure AFTER it (the display-name update, the verification mail,
+  /// the Firestore profile write) left a live session behind: the app was
+  /// signed in as an unverified user with no Phase-2 controllers, the auth
+  /// stream had already dropped the sign-in emission (it is ignored while
+  /// `signupInProgress` is set), and the app sat there until the user signed
+  /// out by hand. The session is therefore ended explicitly on every failure
+  /// path.
+  Future<void> _abandonSession() async {
+    AuthController.signupInProgress = false;
+    try {
+      if (_auth.currentUser != null) await _auth.signOut();
+    } catch (e) {
+      debugPrint('Signup cleanup sign-out failed: $e');
     }
   }
 

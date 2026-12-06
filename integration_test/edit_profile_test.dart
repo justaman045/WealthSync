@@ -14,8 +14,10 @@ void main() {
     await launchAndSignIn(tester);
 
     // The profile doc is shared state that clearAccountData() does not reset.
-    // Snapshot it now and restore it in the finally so this file's rename does
-    // not leak into later files/runs (or into the account permanently).
+    // Start from a KNOWN state: a leftover firstName/phone/dob from an earlier
+    // run would leak into the form's prefill and make the saved values depend
+    // on the history of the account instead of on the code under test.
+    await resetUserProfileFields();
     final profileSnapshot = await snapshotUserProfile();
 
     try {
@@ -36,29 +38,36 @@ void main() {
       expect(find.text('Last Name'), findsOneWidget);
       expect(find.text('Phone Number'), findsOneWidget);
 
-      // 7. Interact with Fields (order: First, Last, Email, Phone, Address)
-      final textFields = find.byType(TextFormField);
+      // 7. Interact with the fields.
+      //
+      // The fields are addressed by KEY, not by index: the form inserts a
+      // conditional "Age: N years" row once a date of birth is picked, and an
+      // index-based finder would then point at a different field.
+      //
+      // `enterTextInField` (not `tester.enterText`) is required here: under
+      // the integration binding the fake keyboard is disabled, so
+      // `tester.enterText` silently drops the text and the form keeps its
+      // prefilled value — the save then writes the OLD value to Firestore.
+      final firstNameField = find.byKey(const ValueKey('edit_profile_first_name'));
+      final lastNameField = find.byKey(const ValueKey('edit_profile_last_name'));
+      final phoneField = find.byKey(const ValueKey('edit_profile_phone'));
 
-      // Wait for the async prefill to land before typing. The form deliberately
-      // never overwrites a field the user already typed into, so typing into a
-      // not-yet-prefilled form would leave the other fields empty and the save
-      // would clear them.
+      // Wait for the async prefill to land before typing. The form
+      // deliberately never overwrites a field the user already typed into, so
+      // typing into a not-yet-prefilled form is safe — but the prefill is
+      // what proves the save keeps the typed value, so let it land first.
       for (var i = 0; i < 40; i++) {
-        final field = tester.widget<TextFormField>(textFields.at(0));
-        if ((field.controller?.text ?? '').isNotEmpty) break;
+        if ((readFieldText(tester, firstNameField) ?? '').isNotEmpty) break;
         await pumpReal(tester);
       }
 
-      await tester.enterText(textFields.at(0), 'UpdatedName');
-      await pumpAndSettleSafe(tester);
-
-      await tester.enterText(textFields.at(1), 'UpdatedLast');
-      await pumpAndSettleSafe(tester);
-
-      await tester.enterText(textFields.at(3), '1234567890'); // Phone
-      await pumpAndSettleSafe(tester);
+      await enterTextInField(tester, firstNameField, 'UpdatedName');
+      await enterTextInField(tester, lastNameField, 'UpdatedLast');
+      await enterTextInField(tester, phoneField, '1234567890'); // Phone
 
       // 8. Select Date of Birth
+      FocusManager.instance.primaryFocus?.unfocus();
+      await pumpAndSettleSafe(tester);
       final calendarIcon = find.byIcon(Icons.calendar_today_rounded);
       await tester.ensureVisible(calendarIcon);
       await pumpAndSettleSafe(tester);

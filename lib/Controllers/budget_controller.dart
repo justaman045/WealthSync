@@ -135,17 +135,21 @@ class BudgetController extends GetxController {
           date.isBefore(endOfMonth.add(const Duration(seconds: 1)));
     }).toList();
 
-    // Sum only expenses (negative amounts) by category.
+    // Sum only expenses (negative amounts) by category. The key is
+    // lower-cased: the app title-cases a category on write, but an imported
+    // transaction can carry the raw string from a bank export ("food" for the
+    // "Food" budget), and a budget set on "Food" must still see that spend.
     Map<String, double> spendMap = {};
     for (var tx in monthlyTxs) {
-      if (tx.category != null && tx.amount < 0) {
-        spendMap[tx.category!] =
-            (spendMap[tx.category!] ?? 0) + tx.amount.abs();
-      }
+      final category = tx.category?.trim();
+      if (category == null || category.isEmpty || tx.amount >= 0) continue;
+      final key = category.toLowerCase();
+      spendMap[key] = (spendMap[key] ?? 0) + tx.amount.abs();
     }
 
     for (var item in categoryBudgets) {
-      item.spent = spendMap[item.categoryName] ?? 0.0;
+      item.spent =
+          spendMap[item.categoryName.trim().toLowerCase()] ?? 0.0;
     }
     categoryBudgets.refresh();
   }

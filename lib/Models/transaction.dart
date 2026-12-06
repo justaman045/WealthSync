@@ -1,6 +1,14 @@
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:money_control/Utils/num_parse.dart';
 
+/// The counterparty of a transaction paid to a merchant outside the app.
+///
+/// It names no real account: the SMS importer and the recurring auto-pay
+/// write it as the counterparty of a payment that left the app, so the
+/// transaction still has the owner on one side and a placeholder on the
+/// other. The Firestore rules know the same sentinel.
+const String kExternalCounterparty = 'External';
+
 class TransactionModel {
   final String id;
   final String senderId;
@@ -36,7 +44,30 @@ class TransactionModel {
     this.smsDedupeKey,
   });
 
+  /// The cash this row moved: what actually left the account (an expense,
+  /// with the tax charged on it) or what actually landed (an income, after
+  /// the tax withheld at source).
+  ///
+  /// `amount` alone is the GROSS figure — the price before the tax on an
+  /// expense, the salary before the TDS on an income. Every surface that
+  /// reports money IN or money OUT has to use this, or it disagrees with the
+  /// balance, which is the sum of `total`
+  /// (`WealthService.calculateBankBalance`).
   double get total => amount - tax;
+
+  /// The amount that actually landed on an income row: the credit minus the
+  /// tax withheld at source.
+  ///
+  /// Always positive: a row stored with the wrong sign (the Audit screen
+  /// detects those and offers to fix them) still counts as income, not as a
+  /// negative income.
+  double get netIncome => amount > 0 ? total : amount.abs();
+
+  /// The amount that actually left on an expense row: the price plus the tax
+  /// charged on it.
+  ///
+  /// Always positive, for the same reason as [netIncome].
+  double get netExpense => amount.abs() + tax;
 
   String? get recipientAvatar => attachmentUrl;
 

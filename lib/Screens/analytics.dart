@@ -138,8 +138,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           tx.date.month != displayMonth.month) {
         continue;
       }
-      if (tx.amount.abs() > maxCredit) {
-        maxCredit = tx.amount.abs();
+      if (tx.netIncome > maxCredit) {
+        maxCredit = tx.netIncome;
         salaryDay = tx.date.day;
       }
     }
@@ -302,8 +302,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     double i = 0, e = 0;
     for (var tx in filtered) {
-      if (tx.recipientId == uid) i += tx.amount.abs();
-      if (tx.senderId == uid) e += tx.amount.abs() + tx.tax;
+      // `netIncome` / `netExpense`, not `amount.abs()`: the Tax field holds
+      // the TDS withheld from an income and the tax charged on an expense, so
+      // the gross amount is not what moved. The Home card, the Wealth tab and
+      // the bank balance all use the net figures.
+      if (tx.recipientId == uid) i += tx.netIncome;
+      if (tx.senderId == uid) e += tx.netExpense;
     }
     return (i, e);
   }
@@ -324,8 +328,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     double i = 0, e = 0;
     for (var tx in filtered) {
-      if (tx.recipientId == uid) i += tx.amount.abs();
-      if (tx.senderId == uid) e += tx.amount.abs() + tx.tax;
+      if (tx.recipientId == uid) i += tx.netIncome;
+      if (tx.senderId == uid) e += tx.netExpense;
     }
     return (i, e);
   }
@@ -342,8 +346,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     double i = 0, e = 0;
     for (var tx in filtered) {
-      if (tx.recipientId == uid) i += tx.amount.abs();
-      if (tx.senderId == uid) e += tx.amount.abs() + tx.tax;
+      if (tx.recipientId == uid) i += tx.netIncome;
+      if (tx.senderId == uid) e += tx.netExpense;
     }
     return (i, e);
   }
@@ -352,14 +356,14 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   double get totalIncome {
     return _filtered.fold(0, (prev, tx) {
-      if (tx.recipientId == uid) return prev + tx.amount.abs();
+      if (tx.recipientId == uid) return prev + tx.netIncome;
       return prev;
     });
   }
 
   double get totalExpense {
     return _filtered.fold(0, (prev, tx) {
-      if (tx.senderId == uid) return prev + tx.amount.abs() + tx.tax;
+      if (tx.senderId == uid) return prev + tx.netExpense;
       return prev;
     });
   }
@@ -371,7 +375,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     final Map<String, double> map = {};
     for (var tx in _filtered.where((t) => t.senderId == uid)) {
       map[tx.category ?? _otherBucketKey] =
-          (map[tx.category ?? _otherBucketKey] ?? 0) + tx.amount.abs() + tx.tax;
+          (map[tx.category ?? _otherBucketKey] ?? 0) + tx.netExpense;
     }
     return map;
   }
@@ -406,8 +410,8 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             _MonthPoint(label: "${_monthAbbr(tx.date.month)} ${tx.date.year}"),
       );
 
-      if (tx.recipientId == uid) map[key]!.income += tx.amount.abs();
-      if (tx.senderId == uid) map[key]!.expense += (tx.amount.abs() + tx.tax);
+      if (tx.recipientId == uid) map[key]!.income += tx.netIncome;
+      if (tx.senderId == uid) map[key]!.expense += tx.netExpense;
     }
 
     final keys = map.keys.toList()..sort((a, b) => a.compareTo(b));
@@ -1643,7 +1647,10 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           tx.date.month != displayMonth.month) {
         continue;
       }
-      daySpend[tx.date.day] = (daySpend[tx.date.day] ?? 0) + tx.amount.abs();
+      // `netExpense`: what LEFT the account is the price plus the tax
+      // charged on it — the same figure the month total above this calendar
+      // reports and the same one the Home card reports.
+      daySpend[tx.date.day] = (daySpend[tx.date.day] ?? 0) + tx.netExpense;
     }
     final maxSpend = daySpend.values.fold(0.0, (a, b) => b > a ? b : a);
     final firstDayOffset = displayMonth.weekday % 7; // Sun=0
@@ -1886,11 +1893,11 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
           : tx.recipientName;
       final existing = merchants[name];
       if (existing == null) {
-        merchants[name] = (count: 1, total: tx.amount.abs());
+        merchants[name] = (count: 1, total: tx.netExpense);
       } else {
         merchants[name] = (
           count: existing.count + 1,
-          total: existing.total + tx.amount.abs(),
+          total: existing.total + tx.netExpense,
         );
       }
     }
@@ -1991,7 +1998,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     if (candidateCredits.length < 2) return const SizedBox.shrink();
 
-    final amounts = candidateCredits.map((tx) => tx.amount.abs()).toList()
+    final amounts = candidateCredits.map((tx) => tx.netIncome).toList()
       ..sort();
     final median = amounts.length % 2 == 1
         ? amounts[amounts.length ~/ 2]
@@ -2002,7 +2009,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     if (maxCredit <= median * 3) return const SizedBox.shrink();
 
     final salaryTx = candidateCredits.firstWhere(
-      (tx) => tx.amount.abs() == maxCredit,
+      (tx) => tx.netIncome == maxCredit,
       orElse: () => candidateCredits.last,
     );
 

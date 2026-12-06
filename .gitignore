@@ -50,6 +50,8 @@ android/app/upload-keystore.jks
 android/app/google-services.json
 ios/Runner/GoogleService-Info.plist
 .env
+# Local E2E credentials (live Firebase fixture accounts) — never commit.
+.env.e2e
 *.jks
 *.keystore
 local.properties

@@ -123,6 +123,7 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
         existingId: id,
         existingData: existingData,
         onSave: (data) async {
+          if (!mounted) return;
           setState(() => _saving = true);
           try {
             if (id != null) {
@@ -161,6 +162,7 @@ class _AssetDetailScreenState extends State<AssetDetailScreen> {
       ),
     );
     if (ok != true) return;
+    if (!mounted) return;
     setState(() => _saving = true);
     try {
       await _col.doc(id).delete();

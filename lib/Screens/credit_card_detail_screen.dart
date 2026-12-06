@@ -73,6 +73,16 @@ class _CreditCardDetailScreenState extends State<CreditCardDetailScreen> {
                 double.tryParse(values["Outstanding balance"] ?? '') ?? 0;
             final entersAvailable = values['balanceInputMode'] == 'available';
 
+            // The validation used to live here and simply `return`, so the
+            // sheet closed as if the card had been created while nothing was
+            // written. The sheet now stays open and shows the reason.
+            final error = validateCreditCardInput(
+              name: name,
+              limit: limit,
+              balance: enteredBalance,
+            );
+            if (error != null) return error;
+
             // Use the unified credit-card entry so limit / outstanding /
             // available balance stay mutually consistent (issue 17). Backward
             // compatible: existing records that only set outstanding keep
@@ -84,14 +94,11 @@ class _CreditCardDetailScreenState extends State<CreditCardDetailScreen> {
             );
             if (entry.isOverLimit) {
               // Over-limit entries are rejected (issue 18 validation).
-              return;
+              return CreditCardEntryError.invalidBalance;
             }
 
             final outstanding = entry.spentOrOutstanding;
             final availableBalance = entry.availableBalance;
-            if (name.isEmpty || limit <= 0 || enteredBalance < 0) {
-              return;
-            }
             final dueDate = dateValues["Payment due date (optional)"];
             setState(() => _saving = true);
             try {
@@ -110,6 +117,7 @@ class _CreditCardDetailScreenState extends State<CreditCardDetailScreen> {
                 await _col.add(docData);
               }
               await _syncTotal();
+              return null;
             } finally {
               if (mounted) setState(() => _saving = false);
             }
@@ -489,11 +497,27 @@ class _FieldDef {
   const _FieldDef(this.label, this.keyboardType);
 }
 
+/// The user-facing reason a credit-card entry was rejected.
+String _errorMessage(BuildContext context, CreditCardEntryError error) {
+  final l10n = AppLocalizations.of(context)!;
+  switch (error) {
+    case CreditCardEntryError.missingName:
+      return l10n.creditCardErrorName;
+    case CreditCardEntryError.missingLimit:
+      return l10n.creditCardErrorLimit;
+    case CreditCardEntryError.invalidBalance:
+      return l10n.creditCardErrorBalance;
+  }
+}
+
 class _AddSheet extends StatefulWidget {
   final String title;
   final List<_FieldDef> fields;
   final Map<String, dynamic>? existingData;
-  final Future<void> Function(
+
+  /// Saves the entry. Returns null on success, or the reason the entry was
+  /// rejected — the sheet then stays open and shows that reason.
+  final Future<CreditCardEntryError?> Function(
     Map<String, String> values,
     Map<String, DateTime?> dateValues,
   )
@@ -513,6 +537,7 @@ class _AddSheet extends StatefulWidget {
 class _AddSheetState extends State<_AddSheet> {
   bool _saving = false;
   bool _enterAvailableBalance = false;
+  CreditCardEntryError? _error;
   late final List<TextEditingController> _ctrls;
   final _dateValues = <String, DateTime?>{};
 
@@ -582,10 +607,21 @@ class _AddSheetState extends State<_AddSheet> {
           ? 'available'
           : 'spent';
     }
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     try {
-      await widget.onSave(values, _dateValues);
-      if (mounted) Navigator.pop(context);
+      final error = await widget.onSave(values, _dateValues);
+      if (!mounted) return;
+      // Only close when the entry was actually written. A rejected entry
+      // keeps the sheet open with the reason, so the user can fix it
+      // instead of watching the card silently disappear.
+      if (error != null) {
+        setState(() => _error = error);
+        return;
+      }
+      Navigator.pop(context);
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -681,6 +717,17 @@ class _AddSheetState extends State<_AddSheet> {
                 selected: {_enterAvailableBalance},
                 onSelectionChanged: (value) =>
                     setState(() => _enterAvailableBalance = value.first),
+              ),
+            ],
+            if (_error != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _errorMessage(context, _error!),
+                key: const ValueKey('credit_card_sheet_error'),
+                style: TextStyle(
+                  color: AppColors.error,
+                  fontWeight: FontWeight.w600,
+                ),
               ),
             ],
             SizedBox(height: 8.h),

@@ -86,6 +86,56 @@ void main() {
     expect(store.containsKey(preservedKey), isFalse);
   });
 
+  test('a backup that swaps a document for another preserves the previous '
+      'snapshot', () async {
+    // The count is unchanged, so a count-only guard saw "not smaller" and
+    // overwrote the only complete copy of the pre-deletion history. The
+    // guard compares document IDENTITY: a document that was in the previous
+    // snapshot and is missing from the new one is a shrink.
+    LocalBackupService.fetchOverride = (_) async => [
+          {'id': 't0', 'amount': -10.0},
+          {'id': 't1', 'amount': -10.0},
+        ];
+    await LocalBackupService.backupUserTransactions(email, reportErrors: false);
+    expect(store.containsKey(preservedKey), isFalse);
+
+    // t1 is gone, t2 is new — same count, one document lost.
+    LocalBackupService.fetchOverride = (_) async => [
+          {'id': 't0', 'amount': -10.0},
+          {'id': 't2', 'amount': -10.0},
+        ];
+    await LocalBackupService.backupUserTransactions(email, reportErrors: false);
+
+    expect(
+      store.containsKey(preservedKey),
+      isTrue,
+      reason: 'a document of the previous snapshot was lost — the previous '
+          'snapshot is the more complete copy and must be kept',
+    );
+    final preservedIds =
+        (jsonDecode(store[preservedKey]!) as List).map((e) => e['id']).toList();
+    expect(preservedIds, containsAll(<String>['t0', 't1']));
+    expect(preservedIds, isNot(contains('t2')));
+  });
+
+  test('a backup that only ADDS documents does not preserve', () async {
+    // The mirror grows: every document of the previous snapshot is still
+    // there, so there is nothing to preserve.
+    LocalBackupService.fetchOverride = (_) async => [
+          {'id': 't0', 'amount': -10.0},
+        ];
+    await LocalBackupService.backupUserTransactions(email, reportErrors: false);
+
+    LocalBackupService.fetchOverride = (_) async => [
+          {'id': 't0', 'amount': -10.0},
+          {'id': 't1', 'amount': -10.0},
+        ];
+    await LocalBackupService.backupUserTransactions(email, reportErrors: false);
+
+    expect(store.containsKey(preservedKey), isFalse);
+    expect(jsonDecode(store[currentKey]!), hasLength(2));
+  });
+
   test('the preserved snapshot is never replaced by a smaller one', () async {
     serverHas(100);
     await LocalBackupService.backupUserTransactions(email, reportErrors: false);
@@ -110,6 +160,32 @@ void main() {
 
     final best = await LocalBackupService.bestAvailableBackup(email);
     expect(best, hasLength(50));
+  });
+
+  test('the preserved snapshot wins when it holds other documents', () async {
+    // A mass deletion followed by an equal number of NEW rows leaves both
+    // snapshots with the same number of documents and completely different
+    // contents. A count-only comparison then picked the mirror and the
+    // pre-deletion history never reached the restore.
+    LocalBackupService.fetchOverride = (_) async => [
+          {'id': 'old-1', 'amount': -10.0},
+          {'id': 'old-2', 'amount': -10.0},
+        ];
+    await LocalBackupService.backupUserTransactions(email, reportErrors: false);
+
+    // The account is wiped and two new rows appear.
+    LocalBackupService.fetchOverride = (_) async => [
+          {'id': 'new-1', 'amount': -10.0},
+          {'id': 'new-2', 'amount': -10.0},
+        ];
+    await LocalBackupService.backupUserTransactions(email, reportErrors: false);
+
+    final best = await LocalBackupService.bestAvailableBackup(email);
+    expect(
+      best.map((row) => row['id']),
+      containsAll(<String>['old-1', 'old-2']),
+      reason: 'the preserved pre-deletion history must reach the restore',
+    );
   });
 
   test('hasUserBackup is true when only the preserved snapshot survives',

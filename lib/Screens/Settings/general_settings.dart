@@ -133,7 +133,6 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
   bool _autoImport = false;
   bool _expenseReminder = true;
   int _savingsPercent = 20;
-  bool _emergencyFundEnabled = true;
 
   @override
   void initState() {
@@ -152,7 +151,6 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
           prefs.getBool(SmsService.autoImportEnabledKey) == true;
       _expenseReminder = prefs.getBool(transactionReminderEnabledKey) ?? true;
       _savingsPercent = SavingsSettings.percent.value;
-      _emergencyFundEnabled = EmergencyFundSettings.enabled.value;
     });
   }
 
@@ -167,12 +165,6 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
     await prefs.setBool(transactionReminderEnabledKey, val);
     if (!mounted) return;
     setState(() => _expenseReminder = val);
-  }
-
-  Future<void> _toggleEmergencyFund(bool val) async {
-    await EmergencyFundSettings.setEnabled(val);
-    if (!mounted) return;
-    setState(() => _emergencyFundEnabled = val);
   }
 
   @override
@@ -247,18 +239,7 @@ class _GeneralSettingsScreenState extends State<GeneralSettingsScreen> {
                           "Reserve $_savingsPercent% of income before your daily limit",
                       onTap: () => _showSavingsDialog(context),
                     ),
-                    FeatureVisible(
-                          flagKey: 'emergency_fund',
-                          child: SettingsTile(
-                            icon: Icons.shield_outlined,
-                            title: AppStrings.emergencyFundOptIn,
-                            subtitle: AppStrings.emergencyFundOptInSubtitle,
-                            trailing: Switch(
-                              value: _emergencyFundEnabled,
-                              onChanged: _toggleEmergencyFund,
-                            ),
-                          ),
-                        ),
+                    const EmergencyFundSettingsTile(),
                     const SectionHeader("Income"),
                     Obx(() => SettingsTile(
                           icon: Icons.attach_money_outlined,

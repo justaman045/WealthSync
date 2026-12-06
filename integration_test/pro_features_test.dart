@@ -18,25 +18,50 @@ void main() {
   ) async {
     await launchAndSignIn(tester, account: TestAccount.pro);
 
-    await tapHomeOverflowItem(tester, Icons.event_repeat);
+    // These four shortcuts live in the home AppBar's ⋮ menu and each is behind
+    // an admin kill-switch. `forecast` is hidden in the live app_config today,
+    // which would make the assertions below hang on a missing menu entry —
+    // enable them all so the Pro unlock is genuinely verified, whatever the
+    // current rollout state is.
+    for (final flag in const ['recurring', 'lent_money', 'goals', 'forecast']) {
+      await enableFeatureForTest(tester, flag);
+    }
+
+    expect(
+      await tapHomeOverflowItem(tester, Icons.event_repeat),
+      isTrue,
+      reason: 'the Recurring Payments shortcut must be present',
+    );
     await waitFor(tester, find.text(AppStrings.subscriptions));
     expect(find.text(AppStrings.subscriptions), findsWidgets);
     await popScreen(tester);
     await waitForHome(tester);
 
-    await tapHomeOverflowItem(tester, Icons.handshake_outlined);
+    expect(
+      await tapHomeOverflowItem(tester, Icons.handshake_outlined),
+      isTrue,
+      reason: 'the Lent Money shortcut must be present',
+    );
     await waitFor(tester, find.text(AppStrings.lentMoneyTracker));
     expect(find.text(AppStrings.lentMoneyTracker), findsWidgets);
     await popScreen(tester);
     await waitForHome(tester);
 
-    await tapHomeOverflowItem(tester, Icons.flag_outlined);
+    expect(
+      await tapHomeOverflowItem(tester, Icons.flag_outlined),
+      isTrue,
+      reason: 'the Goals shortcut must be present',
+    );
     await waitFor(tester, find.text(AppStrings.goals));
     expect(find.text(AppStrings.goals), findsWidgets);
     await popScreen(tester);
     await waitForHome(tester);
 
-    await tapHomeOverflowItem(tester, Icons.trending_up);
+    expect(
+      await tapHomeOverflowItem(tester, Icons.trending_up),
+      isTrue,
+      reason: 'the Forecast shortcut must be present',
+    );
     await waitFor(tester, find.text('Monthly Forecast'));
     expect(find.text('Monthly Forecast'), findsWidgets);
     await popScreen(tester);

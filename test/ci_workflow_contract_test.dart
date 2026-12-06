@@ -2,6 +2,17 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+/// Whether the workflow has an ACTIVE `schedule:` trigger.
+///
+/// The `on:` block is sliced out and the trigger is matched structurally, at
+/// the top level of that block. Grepping the whole file for `cron:` is not
+/// enough: the disabled nightly trigger is kept as a comment, and a comment
+/// matches any grep.
+bool hasActiveScheduleTrigger(String workflow) {
+  final onBlock = workflow.split('\non:\n')[1].split('\njobs:\n')[0];
+  return RegExp(r'^  schedule:', multiLine: true).hasMatch(onBlock);
+}
+
 /// Contract test for `.github/workflows/flutter_build.yml`.
 ///
 /// The CI pipeline is the only place several invariants are enforced (release
@@ -75,6 +86,94 @@ void main() {
       );
     });
 
+    test('the version metadata is committed before the release is published',
+        () {
+      // Publishing is the one irreversible, user-visible step, so it goes
+      // last. It used to run FIRST: a failed version commit (a rejected
+      // push, a rebase that did not apply) left a PUBLIC release published
+      // while `master` still carried the previous pubspec.yaml and
+      // app_version.json — so the referral links and the background update
+      // check kept pointing at the older version while the new APK was
+      // already downloadable.
+      final release = job('release');
+      final commit = release.indexOf('- name: Commit version bump');
+      final publish = release.indexOf('- name: Create GitHub release');
+      expect(commit, isNot(-1), reason: 'the version commit step is missing');
+      expect(publish, isNot(-1), reason: 'the release step is missing');
+      expect(
+        commit,
+        lessThan(publish),
+        reason: 'the version metadata must be committed before the release is '
+            'published, so a failed commit publishes nothing',
+      );
+    });
+
+    test('the version commit survives a concurrent master push', () {
+      // Several master pushes in a row start several release jobs, and they
+      // all bump the SAME two lines (pubspec.yaml's `version:` and
+      // app_version.json). The old step rebased its already-created commit
+      // onto the new master with `git pull --rebase`, and since both commits
+      // touch those two lines the rebase ALWAYS conflicted:
+      //   CONFLICT (content): Merge conflict in app_version.json
+      //   CONFLICT (content): Merge conflict in pubspec.yaml
+      //   error: could not apply af92f96... CI: Release 2.0.302
+      // `set -euo pipefail` then killed the step and the release was lost with
+      // nothing published. The commit must be REBUILT on the latest master
+      // instead of rebased.
+      final release = job('release');
+      // The name of the old command is quoted in the step's own comment (it
+      // must be, or nobody learns why the step changed), so the check looks at
+      // the executable lines only.
+      final releaseCode = release
+          .split('\n')
+          .where((line) => !line.trimLeft().startsWith('#'))
+          .join('\n');
+      expect(
+        releaseCode.contains('git pull --rebase'),
+        isFalse,
+        reason:
+            'The version commit must not be rebased: it always conflicts with '
+            'a concurrent release job and loses the release.',
+      );
+      expect(
+        releaseCode.contains('git reset --hard origin/master'),
+        isTrue,
+        reason:
+            'The version commit must be rebuilt on the latest master so it '
+            'contains the version bump and nothing else.',
+      );
+      expect(
+        releaseCode.contains('git fetch origin master'),
+        isTrue,
+        reason: 'The rebuild needs the latest master before it resets onto it.',
+      );
+    });
+
+    test('a stale release is never published after a newer one', () {
+      // The app reads the authoritative version from the GitHub
+      // `releases/latest` redirect, so publishing an OLDER version after a
+      // newer one would offer every user the older build. When master
+      // already carries a newer version, the older job must skip the publish.
+      final release = job('release');
+      expect(
+        release.contains('SKIP_STALE_RELEASE'),
+        isTrue,
+        reason:
+            'The release job must detect that master already carries a newer '
+            'version and skip publishing the stale one.',
+      );
+      final publish = release.indexOf('- name: Create GitHub release');
+      expect(publish, isNot(-1));
+      final publishStep = release.substring(publish);
+      expect(
+        publishStep,
+        contains("env.SKIP_STALE_RELEASE != 'true'"),
+        reason:
+            'The publish step must be guarded by the stale-version check, or a '
+            'stale release still ships.',
+      );
+    });
+
     test('the Android build is gated on unit + rules + E2E status', () {
       final build = job('build');
       expect(build, contains('needs.test.result == \'success\''));
@@ -88,11 +187,24 @@ void main() {
     });
 
     test('the nightly schedule never publishes', () {
-      expect(
-        RegExp(r'cron:').hasMatch(workflow),
-        isTrue,
-        reason: 'A nightly E2E run keeps coverage from rotting between releases.',
-      );
+      // The schedule trigger is currently DISABLED on purpose (the block is
+      // commented out — "ci: disable nightly schedule until e2e stable": it
+      // needs live Firebase test accounts and emulator time). The old guard
+      // grepped the whole file for `cron:`, which matched the COMMENT that
+      // documents the disabled block, so the test stayed green while no
+      // nightly run existed at all.
+      //
+      // The trigger is now detected structurally, and the publish guards are
+      // asserted either way: they must be in place BEFORE the schedule is
+      // re-enabled, so the nightly run can never publish.
+      final scheduled = hasActiveScheduleTrigger(workflow);
+      if (scheduled) {
+        expect(
+          RegExp(r'^\s*-\s*cron:', multiLine: true).hasMatch(workflow),
+          isTrue,
+          reason: 'an active schedule trigger must carry a cron expression',
+        );
+      }
       for (final publishJob in ['build', 'release', 'build_web']) {
         expect(
           job(publishJob),
@@ -100,6 +212,24 @@ void main() {
           reason: '$publishJob must not run on the nightly schedule.',
         );
       }
+    });
+
+    test('a disabled nightly schedule stays documented', () {
+      // A disabled trigger must keep its documented form, so the intent
+      // ("re-enable once E2E is stable") is not lost and the guard above
+      // cannot silently drift into checking nothing at all.
+      if (hasActiveScheduleTrigger(workflow)) return;
+      final onBlock = workflow.split('\non:\n')[1].split('\njobs:\n')[0];
+      expect(
+        onBlock,
+        contains('# schedule:'),
+        reason: 'the disabled nightly trigger must stay visible as a comment',
+      );
+      expect(
+        onBlock,
+        contains('#   - cron:'),
+        reason: 'the disabled nightly trigger must keep its cron expression',
+      );
     });
 
     test('the integration suite runs through the canonical runner', () {
@@ -153,10 +283,155 @@ void main() {
 
     test('integration job must not be permanently disabled', () {
       final integration = job('integration_test');
+      // The E2E suite is opt-in: it runs on an explicit `workflow_dispatch`
+      // with the `run_integration_tests` input turned on. It is NOT hard-disabled
+      // any more — `if: ${{ false }}` meant the dispatch input could never
+      // start it, so the suite had never run in CI at all.
+      //
+      // The old guard looked for the literal "false &&", a pattern the
+      // workflow never used: the job was switched off with `if: ${{ false }}`.
+      // The guard therefore stayed green no matter what the job's `if:` said
+      // — it could not detect a real disable at all.
+      //
+      // The disable is now detected structurally. Exactly ONE job-level `if:`
+      // may switch the job off, it must be the explicit `${{ false }}` marker,
+      // and the release gate must be consistent with the job's state.
+      final explicitFalse = RegExp(
+        r'^\s*if:\s*\$\{\{\s*false\s*\}\}',
+        multiLine: true,
+      ).allMatches(integration);
+      final booleanFalse = RegExp(
+        r'^\s*if:\s*false\s*$',
+        multiLine: true,
+      ).allMatches(integration);
+      final disables = explicitFalse.length + booleanFalse.length;
+      expect(
+        disables,
+        lessThanOrEqualTo(1),
+        reason:
+            'The integration job must not be switched off by more than one '
+            'condition — a second disable hides the first.',
+      );
       expect(
         integration.contains('false &&'),
         isFalse,
         reason: 'Integration tests must not be disabled with "false &&".',
+      );
+
+      final disabled = disables == 1;
+      if (disabled) {
+        // Disabled: the publish gate has to tolerate the skipped run.
+        expect(
+          job('build'),
+          contains("needs.integration_test.result == 'skipped'"),
+          reason:
+              'a deliberately disabled E2E suite must leave the release gate '
+              'open — otherwise every release is blocked',
+        );
+      } else {
+        // Enabled: the suite is a real gate and must be able to block.
+        expect(
+          job('build'),
+          contains("needs.integration_test.result == 'success'"),
+          reason:
+              'an enabled E2E suite must be able to block the release; a '
+              'skipped run must not be enough',
+        );
+      }
+    });
+
+    test('the integration job runs on an explicit dispatch, not on every push', () {
+      final integration = job('integration_test');
+      expect(
+        integration,
+        contains('github.event_name == \'workflow_dispatch\''),
+        reason:
+            'The E2E suite must be opt-in via workflow_dispatch. Running it on '
+            'every master push would gate a release on a multi-hour job.',
+      );
+      expect(
+        integration,
+        contains('inputs.run_integration_tests == true'),
+        reason:
+            'The dispatch input must actually start the job — the `run_integration_tests` '
+            'input existed while the job was hard-disabled, so it never did anything.',
+      );
+      // The release gate has to tolerate the skipped run: the job is skipped on
+      // every event except an explicit dispatch.
+      expect(
+        job('build'),
+        contains("needs.integration_test.result == 'skipped'"),
+        reason:
+            'The E2E job is skipped on normal pushes; the release gate must '
+            'tolerate that or every release is blocked.',
+      );
+    });
+
+    test('the emulator GPU mode is one overridable setting, used everywhere', () {
+      // The software renderer (`swiftshader_indirect`, the emulator's legacy
+      // alias for `swiftshader`) SEGFAULTS on some desktop graphics stacks:
+      // the emulator dies with SIGSEGV before it registers with adb, so every
+      // E2E file is skipped as "emulator dead" and the run reports
+      // "0 failed, 22 skipped" instead of the truth. A workstation with a
+      // usable GPU has to be able to switch renderers.
+      //
+      // So the mode is a single env var, read by BOTH the action's launch
+      // options and the runner script's per-file restarts. If the two
+      // disagreed, the first file would run on one renderer and every later
+      // file on another.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+
+      expect(
+        workflow,
+        contains('E2E_GPU_MODE'),
+        reason: 'The GPU mode must be a single, overridable setting.',
+      );
+      expect(
+        runner,
+        contains('E2E_GPU_MODE'),
+        reason:
+            'The E2E runner must honour the same GPU mode the workflow used to '
+            'launch the emulator.',
+      );
+
+      // Every `emulator-options:` line in the workflow must take the mode from
+      // that variable instead of hard-coding one.
+      final optionLines = workflow
+          .split('\n')
+          .where((line) => line.trimLeft().startsWith('emulator-options:'))
+          .toList();
+      expect(
+        optionLines,
+        isNotEmpty,
+        reason: 'The workflow must boot an emulator somewhere.',
+      );
+      for (final line in optionLines) {
+        expect(
+          line,
+          contains(r'-gpu ${{ env.E2E_GPU_MODE }}'),
+          reason:
+              'Every emulator launch must use the shared GPU mode, otherwise a '
+              'workstation that needs a different renderer silently boots one '
+              'renderer and restarts with another. Found: $line',
+        );
+      }
+
+      // The runner's default must match the workflow's default, so a run that
+      // does not set the variable behaves identically on both.
+      final workflowDefault = RegExp(
+        r'E2E_GPU_MODE:\s*"([^"]+)"',
+      ).firstMatch(workflow)?.group(1);
+      final runnerDefault = RegExp(
+        r'E2E_GPU_MODE="\$\{E2E_GPU_MODE:-([^}]+)\}"',
+      ).firstMatch(runner)?.group(1);
+      expect(workflowDefault, isNotNull);
+      expect(runnerDefault, isNotNull);
+      expect(
+        runnerDefault,
+        workflowDefault,
+        reason:
+            'The runner script and the workflow must default to the same GPU '
+            'mode, or a local run and a CI run render differently.',
       );
     });
 

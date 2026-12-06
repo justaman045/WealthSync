@@ -68,7 +68,7 @@ class _AnalyticsTrendsScreenState extends State<AnalyticsTrendsScreen> {
     for (var tx in expenses) {
       if (cat == "All Categories" || tx.category == cat) {
         final key = tx.date.year * 100 + tx.date.month;
-        monthlySum[key] = (monthlySum[key] ?? 0) + tx.amount.abs();
+        monthlySum[key] = (monthlySum[key] ?? 0) + tx.netExpense;
       }
     }
 
@@ -120,7 +120,9 @@ class _AnalyticsTrendsScreenState extends State<AnalyticsTrendsScreen> {
     for (var tx in expenses) {
       if (cat == "All Categories" || tx.category == cat) {
         final key = tx.date.year * 100 + tx.date.month;
-        monthlySum[key] = (monthlySum[key] ?? 0) + tx.amount.abs();
+        // Same measure as the chart above — the two must agree, or the axis
+        // labels sit on a different scale from the bars.
+        monthlySum[key] = (monthlySum[key] ?? 0) + tx.netExpense;
       }
     }
     final sortedKeys = monthlySum.keys.toList()..sort();

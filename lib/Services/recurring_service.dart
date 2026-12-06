@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:money_control/Models/recurring_payment_model.dart';
+import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Services/local_backup_service.dart';
 import 'package:uuid/uuid.dart';
 import 'package:flutter/foundation.dart';
@@ -401,7 +402,7 @@ class RecurringService {
             'id': txId,
             'amount': -RecurringPayment.roundAmount(current.amount),
             'recipientName': current.title,
-            'recipientId': 'External',
+            'recipientId': kExternalCounterparty,
             'senderId': uid,
             'date': Timestamp.fromDate(now),
             'createdAt': FieldValue.serverTimestamp(),
@@ -434,7 +435,7 @@ class RecurringService {
           'id': txId,
           'amount': -RecurringPayment.roundAmount(payment.amount),
           'recipientName': payment.title,
-          'recipientId': 'External',
+          'recipientId': kExternalCounterparty,
           'senderId': uid,
           'date': Timestamp.fromDate(DateTime.now()),
           'createdAt': FieldValue.serverTimestamp(),
@@ -550,7 +551,7 @@ class RecurringService {
             'id': txId,
             'amount': -RecurringPayment.roundAmount(current.amount),
             'recipientName': current.title,
-            'recipientId': 'External',
+            'recipientId': kExternalCounterparty,
             'senderId': uid,
             'date': Timestamp.fromDate(DateTime.now()),
             'createdAt': FieldValue.serverTimestamp(),
@@ -578,7 +579,7 @@ class RecurringService {
           'id': txId,
           'amount': -RecurringPayment.roundAmount(payment.amount),
           'recipientName': payment.title,
-          'recipientId': 'External',
+          'recipientId': kExternalCounterparty,
           'senderId': uid,
           'date': Timestamp.fromDate(DateTime.now()),
           'createdAt': FieldValue.serverTimestamp(),
@@ -626,4 +627,18 @@ class RecurringService {
     }
     return d;
   }
+
+  /// Test seam: the next due date for [payment], advanced by one cycle.
+  ///
+  /// The date arithmetic is what stops an overdue bill from creating one
+  /// transaction per day, so it has to be pinned — and it is unreachable
+  /// otherwise: the service's own fields are eager `FirebaseFirestore` /
+  /// `FirebaseAuth` handles, so the singleton cannot be constructed without a
+  /// live Firebase app.
+  @visibleForTesting
+  static DateTime advanceDateForTest(
+    RecurringPayment payment, [
+    DateTime? referenceDate,
+  ]) =>
+      _advanceDateStatic(payment, referenceDate);
 }

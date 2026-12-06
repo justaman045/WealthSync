@@ -1,6 +1,10 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
+import 'package:get/get.dart';
 import 'package:money_control/Components/colors.dart';
+import 'package:money_control/Components/feature_gate.dart';
+import 'package:money_control/Config/app_strings.dart';
+import 'package:money_control/Services/emergency_fund_settings.dart';
 
 class SectionHeader extends StatelessWidget {
   final String title;
@@ -44,6 +48,36 @@ class SectionDivider extends StatelessWidget {
         height: 1,
         thickness: 1,
         color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
+      ),
+    );
+  }
+}
+
+/// The Emergency Fund opt-in tile in General Settings.
+///
+/// Behind the `emergency_fund` kill-switch: an admin who hides the feature
+/// removes the opt-in entirely, for everyone.
+///
+/// Extracted from `GeneralSettingsScreen` so the gate can be exercised by a
+/// widget test — the screen itself needs the app's global `themeController`,
+/// which only exists after `mainCommon()` has run.
+class EmergencyFundSettingsTile extends StatelessWidget {
+  const EmergencyFundSettingsTile({super.key});
+
+  @override
+  Widget build(BuildContext context) {
+    return FeatureVisible(
+      flagKey: 'emergency_fund',
+      child: SettingsTile(
+        icon: Icons.shield_outlined,
+        title: AppStrings.emergencyFundOptIn,
+        subtitle: AppStrings.emergencyFundOptInSubtitle,
+        trailing: Obx(
+          () => Switch(
+            value: EmergencyFundSettings.enabled.value,
+            onChanged: (value) => EmergencyFundSettings.setEnabled(value),
+          ),
+        ),
       ),
     );
   }

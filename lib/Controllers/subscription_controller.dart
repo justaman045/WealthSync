@@ -18,8 +18,40 @@ enum SubscriptionStatus { free, pending, pro }
 class SubscriptionController extends GetxController {
   static SubscriptionController get to => Get.find();
 
-  final FirebaseAuth _auth = FirebaseAuth.instance;
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
+  /// The auth instance the controller reads.
+  ///
+  /// A getter, not a field: `FirebaseAuth.instance` throws "No Firebase App
+  /// '[DEFAULT]' has been created" in any environment without one, and the
+  /// eager field initializer made the controller impossible to construct
+  /// outside a live app (which also made its error paths untestable).
+  FirebaseAuth get _auth => FirebaseAuth.instance;
+
+  /// The Firestore instance the controller reads. A getter for the same
+  /// reason as [_auth].
+  FirebaseFirestore get _firestore => FirebaseFirestore.instance;
+
+  /// Test seam: reads the pending upgrade request of an account.
+  ///
+  /// `null` = read it from Firestore. Set it to drive [approveUpgrade]
+  /// without a live backend.
+  @visibleForTesting
+  static Future<Map<String, dynamic>?> Function(String email)?
+      readUpgradeRequestOverride;
+
+  /// Test seam: writes the entitlement fields of an account.
+  ///
+  /// `null` = write them to Firestore. Set it to observe what [approveUpgrade]
+  /// would have written.
+  @visibleForTesting
+  static Future<void> Function(String email, Map<String, dynamic> fields)?
+      writeUpgradeOverride;
+
+  /// Clears every test seam. Called by the tests' tear-down.
+  @visibleForTesting
+  static void resetForTest() {
+    readUpgradeRequestOverride = null;
+    writeUpgradeOverride = null;
+  }
 
   String? get _userEmail => _auth.currentUser?.email;
 
@@ -119,19 +151,31 @@ class SubscriptionController extends GetxController {
                 _onSubscriptionSnapshot(snapshot, email);
               },
               onError: (e, stackTrace) {
-                debugPrint('SubscriptionController stream error: $e');
-                try {
-                  // On transient failures, avoid keeping stale pro state
-                  resetForSignOut();
-                  AppAnalytics.recordError(e, stackTrace,
-                      reason: 'subscription_stream_error');
-                } catch (_) {}
+                handleSubscriptionStreamError(e, stackTrace);
               },
             );
       }
     } else {
       resetForSignOut();
     }
+  }
+
+  /// Handles a failure of the subscription stream.
+  ///
+  /// On a transient failure the controller drops the subscription state
+  /// rather than keeping a stale Pro grant: the stream is the only thing that
+  /// keeps `isPro` true, and a user whose account was downgraded (or whose
+  /// session expired) must not keep the Pro features while the stream is
+  /// broken.
+  ///
+  /// Separate from the listener so the behaviour can be pinned by a test.
+  void handleSubscriptionStreamError(Object error, [StackTrace? stackTrace]) {
+    debugPrint('SubscriptionController stream error: $error');
+    try {
+      resetForSignOut();
+      AppAnalytics.recordError(error, stackTrace,
+          reason: 'subscription_stream_error');
+    } catch (_) {}
   }
 
   /// Clears every subscription field the UI gates on.
@@ -437,36 +481,69 @@ class SubscriptionController extends GetxController {
     }
   }
 
+  /// The expiry date of an approved upgrade.
+  ///
+  /// Calendar arithmetic with clamping: a monthly upgrade approved on the
+  /// 31st expires on the LAST day of the following month (Jan 31 → Feb 29),
+  /// not on March 2 — which is what a naive `now.month + 1` overflows to.
+  /// A yearly upgrade adds twelve months the same way.
+  ///
+  /// Pure on purpose: it is the part that is easy to get subtly wrong, and it
+  /// can be pinned by a test instead of by reading the timestamp that
+  /// [approveUpgrade] happened to write.
+  static DateTime upgradeExpiry(DateTime now, String plan) {
+    final int targetMonth = now.month + (plan == 'Yearly' ? 12 : 1);
+    final int targetYear = now.year + (targetMonth - 1) ~/ 12;
+    final int clampedMonth = ((targetMonth - 1) % 12) + 1;
+    final lastDayOfMonth = DateTime(targetYear, clampedMonth + 1, 0).day;
+    final int clampedDay = now.day.clamp(1, lastDayOfMonth);
+    return DateTime(targetYear, clampedMonth, clampedDay);
+  }
+
   /// Admin approves an upgrade
   Future<void> approveUpgrade(String email) async {
     try {
-      final doc = await _firestore.collection('users').doc(email).get();
-      String plan = 'Monthly';
-      final data = doc.data();
-      if (doc.exists && data != null && data.containsKey('requestedPlan')) {
-        plan = (data['requestedPlan'] as String?) ?? 'Monthly';
-      }
+      final data = await _readUpgradeRequest(email);
+      final plan = (data?['requestedPlan'] as String?) ?? 'Monthly';
 
       final DateTime now = DateTime.now();
-      // Use calendar arithmetic with clamping to handle month overflow
-      final int targetMonth = now.month + (plan == 'Yearly' ? 12 : 1);
-      final int targetYear = now.year + (targetMonth - 1) ~/ 12;
-      final int clampedMonth = ((targetMonth - 1) % 12) + 1;
-      final lastDayOfMonth = DateTime(targetYear, clampedMonth + 1, 0).day;
-      final int clampedDay = now.day.clamp(1, lastDayOfMonth);
-      final DateTime expiry = DateTime(targetYear, clampedMonth, clampedDay);
+      final DateTime expiry = upgradeExpiry(now, plan);
 
-      await _firestore.collection('users').doc(email).set({
+      await _writeUpgrade(email, {
         'subscriptionStatus': 'pro',
         'isPro': true,
         'proSince': FieldValue.serverTimestamp(),
         'planType': plan,
         'expiryDate': Timestamp.fromDate(expiry),
-      }, SetOptions(merge: true));
+      });
     } catch (e) {
       debugPrint('approveUpgrade error: $e');
       ErrorHandler.showError("Failed to approve upgrade. Please try again.");
     }
+  }
+
+  /// The pending upgrade request of [email], or null when there is none.
+  Future<Map<String, dynamic>?> _readUpgradeRequest(String email) async {
+    final override = readUpgradeRequestOverride;
+    if (override != null) return override(email);
+    final doc = await _firestore.collection('users').doc(email).get();
+    return doc.data();
+  }
+
+  /// Writes the entitlement fields of [email].
+  Future<void> _writeUpgrade(
+    String email,
+    Map<String, dynamic> fields,
+  ) async {
+    final override = writeUpgradeOverride;
+    if (override != null) {
+      await override(email, fields);
+      return;
+    }
+    await _firestore
+        .collection('users')
+        .doc(email)
+        .set(fields, SetOptions(merge: true));
   }
 
   /// Admin rejects an upgrade
@@ -482,27 +559,69 @@ class SubscriptionController extends GetxController {
     }
   }
 
-  /// User cancels their own subscription (or ends their free trial)
-  Future<void> cancelSubscription() async {
+  /// User cancels their own subscription (or ends their free trial).
+  ///
+  /// Returns `true` when the server accepted the write. The caller must not
+  /// show a "cancelled" confirmation on `false` — the failure path already
+  /// reports the error, and a success snackbar over a denied write is a lie.
+  Future<bool> cancelSubscription() async {
     final email = _userEmail;
-    if (email == null) return;
+    if (email == null) return false;
     try {
-      trialEndDate.value = null;
+      // An ALREADY-EXPIRED trial marker, so the local and server views agree
+      // that no trial is running.
+      //
+      // The marker must move EARLIER (the rules' `isTrialShrink` allows only
+      // that, or an already-past stamp on a profile that never had a trial).
+      // "now - 10 min" is the right value for a live trial, but a trial that
+      // expired while the app was closed is OLDER than that — stamping
+      // "now - 10 min" over it looks like a trial EXTENSION and the whole
+      // cancel write was denied, so cancelling an expired trial (or a
+      // subscription on a profile with a stale trial marker) silently failed.
+      // Read the stored marker and write the earlier of the two.
+      final stored = await _storedTrialEndDate(email);
+      final candidate = DateTime.now().subtract(const Duration(minutes: 10));
+      final stamp = (stored != null && stored.isBefore(candidate))
+          ? stored
+          : candidate;
+
       await _firestore.collection('users').doc(email).set({
         'subscriptionStatus': 'free',
         'isPro': false,
         'cancelledAt': FieldValue.serverTimestamp(),
         'expiryDate': FieldValue.delete(),
         'planType': FieldValue.delete(),
-        'trialEndDate': Timestamp.fromDate(
-          DateTime.now().subtract(const Duration(seconds: 1)),
-        ),
+        'trialEndDate': Timestamp.fromDate(stamp),
       }, SetOptions(merge: true));
+
+      // Only clear the local view once the server has accepted the write.
+      trialEndDate.value = null;
+      return true;
     } catch (e) {
       debugPrint('cancelSubscription error: $e');
       ErrorHandler.showError(
         "Failed to cancel subscription. Please try again.",
       );
+      return false;
+    }
+  }
+
+  /// The trial marker as the server currently stores it — including an
+  /// already-expired one, which [trialEndDate] deliberately hides (it only
+  /// holds a trial that is still running).
+  Future<DateTime?> _storedTrialEndDate(String email) async {
+    try {
+      final snapshot = await _firestore.collection('users').doc(email).get();
+      final data = snapshot.data();
+      if (data == null) return null;
+      final stored = data['trialEndDate'];
+      return stored is Timestamp ? stored.toDate() : null;
+    } catch (e) {
+      debugPrint('cancelSubscription: could not read the stored trialEndDate: $e');
+      // Fall back to the local value; if that is also unusable the cancel
+      // still writes "now - 10 min", which the rules accept for a profile
+      // without a trial marker.
+      return trialEndDate.value;
     }
   }
 

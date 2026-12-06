@@ -76,7 +76,7 @@ class ChallengesController extends GetxController {
       if (cat == null) return 0;
       final spent = relevant
           .where((tx) => tx.senderId == uid && tx.category == cat)
-          .fold(0.0, (s, tx) => s + tx.amount.abs());
+          .fold(0.0, (s, tx) => s + tx.netExpense);
       return spent;
     }
 
@@ -94,10 +94,12 @@ class ChallengesController extends GetxController {
       if (tx.recipientId == uid &&
           tx.amount > 0 &&
           !isNonIncomeCategory(tx.category)) {
-        income += tx.amount;
+        // `netIncome`: the TDS withheld at source never landed.
+        income += tx.netIncome;
       }
       if (tx.senderId == uid && tx.amount < 0) {
-        expenses += tx.amount.abs();
+        // `netExpense`: the tax charged on the purchase left the account too.
+        expenses += tx.netExpense;
       }
     }
     return (income - expenses).clamp(0, double.infinity);

@@ -172,13 +172,24 @@ void main() {
             .contains(".where('isActive', isEqualTo: true)"),
         isTrue,
       );
-      // Category history now filters client-side for case-insensitive matching;
-      // no composite index needed on transactions.category anymore.
+      // The budget month range is the query the `transactions`
+      // (category ASC, date ASC) index exists for. The equality value is the
+      // canonical category — the budget document's id, which is the same name
+      // the transactions were stored under (a case-insensitive lookup may
+      // find the budget under a different casing than the caller's).
       expect(
         File('lib/Services/budget_service.dart')
             .readAsStringSync()
-            .contains(".where('category', isEqualTo: category)"),
+            .contains(".where('category', isEqualTo: canonicalCategory)"),
         isTrue,
+      );
+      expect(
+        File('lib/Services/budget_service.dart')
+            .readAsStringSync()
+            .contains("final canonicalCategory = budgetDoc.id;"),
+        isTrue,
+        reason: 'the indexed equality value must be the budget document id — '
+            'the same category name the transactions were stored under',
       );
     });
   });

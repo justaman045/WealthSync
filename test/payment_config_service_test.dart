@@ -1,5 +1,4 @@
 import 'package:flutter_test/flutter_test.dart';
-import 'package:money_control/Services/payment_config_service.dart';
 import 'package:money_control/Utils/payment_config_fields.dart';
 
 /// The admin payment screen keeps a live Firestore snapshot and a local form at
@@ -8,13 +7,6 @@ import 'package:money_control/Utils/payment_config_fields.dart';
 /// service cannot disagree about either without a test failing.
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
-
-  group('PaymentConfigService', () {
-    test('instance is accessible', () {
-      final service = PaymentConfigService();
-      expect(service, isNotNull);
-    });
-  });
 
   group('normalizePaymentMode', () {
     test('keeps a known mode', () {

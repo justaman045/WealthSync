@@ -27,6 +27,14 @@ class _StaggeredSlideFadeState extends State<StaggeredSlideFade>
   late final Animation<Offset> _slideAnim;
   StreamSubscription<bool>? _liteSub;
 
+  /// The pending stagger delay.
+  ///
+  /// It used to be a bare `Future.delayed`, which cannot be cancelled: the
+  /// timer stayed pending after the widget was disposed (a test caught it as
+  /// "a Timer is still pending even after the widget tree was disposed"), and
+  /// it kept the State alive until it fired.
+  Timer? _delayTimer;
+
   @override
   void initState() {
     super.initState();
@@ -55,19 +63,21 @@ class _StaggeredSlideFadeState extends State<StaggeredSlideFade>
   }
 
   void _play() {
+    _delayTimer?.cancel();
     if (widget.delay == 0) {
       _controller.forward(from: 0);
-    } else {
-      Future.delayed(Duration(milliseconds: widget.delay), () {
-        if (mounted && !PerformanceController.to.liteMode.value) {
-          _controller.forward(from: 0);
-        }
-      });
+      return;
     }
+    _delayTimer = Timer(Duration(milliseconds: widget.delay), () {
+      if (mounted && !PerformanceController.to.liteMode.value) {
+        _controller.forward(from: 0);
+      }
+    });
   }
 
   @override
   void dispose() {
+    _delayTimer?.cancel();
     _liteSub?.cancel();
     _controller.dispose();
     super.dispose();

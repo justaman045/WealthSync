@@ -37,7 +37,7 @@ void main() {
       final firstCard =
           find.ancestor(of: firstField, matching: find.byType(Column)).first;
 
-      await tester.enterText(firstField, '5000');
+      await enterTextInField(tester, firstField, '5000');
       await pumpReal(tester);
       FocusManager.instance.primaryFocus?.unfocus();
       await pumpAndSettleSafe(tester);
@@ -60,12 +60,22 @@ void main() {
 
     final catName = uniqueName('Cat');
     await tapUntilMarker(tester, find.byIcon(Icons.add), find.text('New Category'));
-    await tester.enterText(
-      find.widgetWithText(TextField, 'Category Name'),
-      catName,
-    );
+    await enterTextInField(tester, find.widgetWithText(TextField, 'Category Name'), catName);
     await pumpReal(tester);
+    // Dismiss the soft keyboard. The category dialog is long (name + treatment
+    // chips + colour grid + a 200 px icon grid), so the IME covers its bottom
+    // edge — and with the keyboard up, tapping "Save" hits the IME instead of
+    // the button. The tap then silently misses (tapWhenVisible cannot tell),
+    // the dialog stays open and the category is never created, which used to
+    // surface as a confusing "the new category is not in the grid" failure.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await pumpAndSettleSafe(tester);
+    // Scroll the button fully inside the dialog's viewport before tapping it.
+    await tester.ensureVisible(find.text(AppStrings.save).first);
+    await pumpAndSettleSafe(tester);
     await tapWhenVisible(tester, find.text(AppStrings.save));
+    // The dialog MUST close: that is the proof the tap actually hit Save.
+    await waitForGone(tester, find.text('New Category'), seconds: 15);
     await pumpReal(tester, const Duration(seconds: 2));
 
     // The new tile is appended at the end of the lazy grid — scroll to it.

@@ -7,6 +7,7 @@ import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Controllers/currency_controller.dart';
 import 'package:money_control/Platform/openfile_platform.dart';
 import 'package:money_control/Services/feature_flag_service.dart';
+import 'package:money_control/Utils/tax_summary.dart';
 import 'package:path_provider/path_provider.dart';
 import 'package:pdf/pdf.dart';
 import 'package:pdf/widgets.dart' as pw;
@@ -433,42 +434,16 @@ class ExportService {
     final pdf = pw.Document();
     final theme = await _loadPdfTheme();
 
-    // Build category → {spend, tax} map
-    final Map<String, ({double spend, double tax, int count})> catMap = {};
-    double totalSpend = 0;
-    double totalTax = 0;
-    double totalIncome = 0;
-
-    // Month → {spend, income}
-    final Map<String, ({double spend, double income})> monthMap = {};
-
-    for (final tx in filtered) {
-      final isExpense = uid != null && tx.senderId == uid;
-      final isIncome = uid != null && tx.recipientId == uid;
-      final month = "${tx.date.year}-${tx.date.month.toString().padLeft(2, '0')}";
-
-      if (isExpense) {
-        final cat = tx.category ?? 'Uncategorized';
-        final existing = catMap[cat];
-        catMap[cat] = (
-          spend: (existing?.spend ?? 0) + tx.amount.abs(),
-          tax: (existing?.tax ?? 0) + tx.tax,
-          count: (existing?.count ?? 0) + 1,
-        );
-        totalSpend += tx.amount.abs();
-        totalTax += tx.tax;
-        final m = monthMap[month];
-        monthMap[month] = (spend: (m?.spend ?? 0) + tx.amount.abs() + tx.tax, income: m?.income ?? 0);
-      }
-      if (isIncome) {
-        totalIncome += tx.amount.abs();
-        final m = monthMap[month];
-        monthMap[month] = (spend: m?.spend ?? 0, income: (m?.income ?? 0) + tx.amount.abs());
-      }
-    }
-
-    final sortedCats = catMap.entries.toList()..sort((a, b) => b.value.spend.compareTo(a.value.spend));
-    final sortedMonths = monthMap.keys.toList()..sort();
+    // The arithmetic lives in one pure place (`computeTaxSummary`), so the
+    // summary boxes, the category table and the month table cannot drift
+    // apart — they used to be three accumulations of the same loop, and the
+    // month table was the only one that included the tax.
+    final summary = computeTaxSummary(filtered, uid ?? '');
+    final totalSpend = summary.totalSpend;
+    final totalTax = summary.totalTax;
+    final totalIncome = summary.totalIncome;
+    final sortedCats = summary.sortedCategories;
+    final sortedMonths = summary.sortedMonths;
 
     pdf.addPage(
       pw.MultiPage(
@@ -529,8 +504,8 @@ class ExportService {
             pw.TableHelper.fromTextArray(
               headers: ["Month", "Income", "Expenses", "Net"],
               data: sortedMonths.map((m) {
-                final d = monthMap[m]!;
-                final net = d.income - d.spend;
+                final d = summary.months[m]!;
+                final net = d.net;
                 return [
                   m,
                   "$sym${d.income.toStringAsFixed(2)}",
@@ -597,7 +572,9 @@ class ExportService {
       // Only expenses for the chart
       if (tx.senderId == uid) {
         final cat = tx.category ?? "Other";
-        map[cat] = (map[cat] ?? 0) + tx.amount.abs();
+        // `netExpense`: the chart has to agree with the category table
+        // printed next to it.
+        map[cat] = (map[cat] ?? 0) + tx.netExpense;
       }
     }
 

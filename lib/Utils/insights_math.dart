@@ -335,6 +335,11 @@ MonthInsights buildMonthInsights({
   final todayKey = DateTime(ref.year, ref.month, ref.day);
 
   for (final tx in transactions) {
+    // Spend aggregation only counts the user's own expense rows. The model
+    // receives the FULL transaction list (income included) so that
+    // computeExpectedIncome can see salary credits; without this guard an
+    // income row would be added to category spend via amount.abs().
+    if (tx.senderId != uid) continue;
     final d = tx.date;
     if (d.isBefore(historyFloor)) continue;
 
@@ -388,8 +393,12 @@ MonthInsights buildMonthInsights({
   // ------------------------------------------------------
   // 3. Historical months (excluding current).
   // ------------------------------------------------------
+  // History is the months BEFORE this one. A row dated in a future month is
+  // scheduled spending, not history — including it here gave the newest
+  // (future) month the highest weight and inflated the forecast baseline.
+  // The per-category history filter below already used this same bound.
   final pastMonthKeys = monthlyTotal.keys
-      .where((k) => k != currentKey)
+      .where((k) => k < currentKey)
       .toList()
     ..sort((a, b) => b.compareTo(a));
 

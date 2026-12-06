@@ -52,6 +52,19 @@ concurrency:
 env:
   FLUTTER_VERSION: "3.47.7"
   ANDROID_NDK_VERSION: "28.2.13676358"
+  # GPU renderer for the Android emulator.
+  #
+  # `swiftshader_indirect` is the emulator's legacy software-renderer alias
+  # (it resolves to `swiftshader` — `emulator -help-gpu` on emulator 37 still
+  # accepts it) and is what CI has always booted with, so it stays the default.
+  #
+  # It is an env var because it is NOT portable: the software renderer
+  # segfaults on some desktop graphics stacks (verified: the emulator died with
+  # SIGSEGV before it registered with adb, so every E2E file was skipped as
+  # "emulator dead"). A workstation with a usable GPU must set E2E_GPU_MODE=host
+  # — both the action's launch options and the runner script's per-file
+  # restarts read this same variable, so the two can never disagree.
+  E2E_GPU_MODE: "swiftshader_indirect"
 
 jobs:
   # ------------------------------------------------------------
@@ -243,7 +256,17 @@ jobs:
     name: Integration tests (emulator)
     runs-on: ubuntu-latest
     needs: test
-    if: ${{ false }}  # disabled until manually verified
+    # Runs only on an explicit dispatch with the input turned on. It was
+    # hard-disabled (`if: ${{ false }}`) while the suite was unverified; the
+    # `workflow_dispatch` input below is the opt-in.
+    #
+    # The master-push and nightly paths stay OFF on purpose: the release job
+    # lists this job in `needs`, so making it run on every master push would
+    # gate a release on a multi-hour E2E job. The runner already knows how to
+    # run the fast release-critical subset (E2E_FILES) — flipping the
+    # condition to `github.event_name == 'push'` is all that is needed for
+    # that.
+    if: ${{ github.event_name == 'workflow_dispatch' && inputs.run_integration_tests == true }}
     timeout-minutes: 360
     permissions:
       contents: read
@@ -290,10 +313,11 @@ jobs:
           TEST_PASSWORD_V: ${{ secrets.TEST_PASSWORD }}
           PRO_TEST_EMAIL_V: ${{ secrets.PRO_TEST_EMAIL }}
           PRO_TEST_PASSWORD_V: ${{ secrets.PRO_TEST_PASSWORD }}
+          FIREBASE_API_KEY_ANDROID_V: ${{ secrets.FIREBASE_API_KEY_ANDROID }}
         run: |
           set -euo pipefail
           missing=0
-          for name in TEST_EMAIL TEST_PASSWORD PRO_TEST_EMAIL PRO_TEST_PASSWORD; do
+          for name in TEST_EMAIL TEST_PASSWORD PRO_TEST_EMAIL PRO_TEST_PASSWORD FIREBASE_API_KEY_ANDROID; do
             eval "value=\${${name}_V:-}"
             if [ -z "$value" ]; then
               echo "::error::secret $name is empty — E2E cannot sign in without it."
@@ -309,7 +333,9 @@ jobs:
           arch: x86_64
           target: google_apis
           force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
+          # The GPU mode comes from the workflow-level env var so the action's
+          # launch and the runner script's per-file restarts always agree.
+          emulator-options: -no-snapshot-save -no-window -gpu ${{ env.E2E_GPU_MODE }} -noaudio -no-boot-anim -camera-back none -no-metrics
           cores: 4
           disable-animations: true
           # Invoked as a single line because this action executes its `script:`
@@ -321,6 +347,11 @@ jobs:
           TEST_PASSWORD: ${{ secrets.TEST_PASSWORD }}
           PRO_TEST_EMAIL: ${{ secrets.PRO_TEST_EMAIL }}
           PRO_TEST_PASSWORD: ${{ secrets.PRO_TEST_PASSWORD }}
+          FIREBASE_API_KEY_ANDROID: ${{ secrets.FIREBASE_API_KEY_ANDROID }}
+          # The runner script restarts the emulator between files with the SAME
+          # renderer, so the per-file restarts must not fall back to a different
+          # (removed) GPU mode.
+          E2E_GPU_MODE: ${{ env.E2E_GPU_MODE }}
           # The harness wipes each account's data before every test file, so
           # one file cannot skew the next. It is opt-in (off by default)
           # because the wipe is irreversible and the same code path runs
@@ -562,7 +593,8 @@ jobs:
           arch: x86_64
           target: google_apis
           force-avd-creation: false
-          emulator-options: -no-snapshot-save -no-window -gpu swiftshader_indirect -noaudio -no-boot-anim -camera-back none -no-metrics
+          # Same GPU mode as the E2E job (workflow-level env var).
+          emulator-options: -no-snapshot-save -no-window -gpu ${{ env.E2E_GPU_MODE }} -noaudio -no-boot-anim -camera-back none -no-metrics
           cores: 4
           disable-animations: true
           script: bash tool/smoke_release_apk.sh build/app/outputs/flutter-apk/app-release.apk
@@ -602,23 +634,19 @@ jobs:
           name: checksums
           path: build/release-assets
 
-      - name: Create GitHub release
-        uses: softprops/action-gh-release@v3
-        with:
-          files: |
-            build/release-assets/app-release.aab
-            build/release-assets/app-release.apk
-            build/release-assets/SHA256SUMS
-          tag_name: v${{ env.VERSION }}
-          name: v${{ env.VERSION }}
-          generate_release_notes: true
-          fail_on_unmatched_files: true
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-
-      # The version is committed only now, after assets exist and the APK has
-      # been proven to launch. A single `CI:` commit (instead of two) means one
-      # push, so there is only one chance to race another merge.
+      # The version is committed BEFORE the release is published, but only
+      # after the assets exist and the APK has been proven to launch. A single
+      # `CI:` commit (instead of two) means one push, so there is only one
+      # chance to race another merge.
+      #
+      # The ordering is the point: publishing the release is the one
+      # irreversible, user-visible step, so it goes LAST. It used to run
+      # first, and a failed version commit (a rejected push, a rebase that
+      # did not apply) left a PUBLIC release published while `master` still
+      # carried the previous `pubspec.yaml` and `app_version.json` — so the
+      # referral links and the background update check kept pointing at the
+      # older version while the new APK was already downloadable. A failed
+      # metadata commit now means NO release is published.
       #
       # The guard skips a run triggered by CI's own release commit. It must NOT
       # test the message for a "CI:" prefix: Actions' `contains()`/`startsWith()`
@@ -634,29 +662,72 @@ jobs:
           git config --local user.email "actions@github.com"
           git config --local user.name "GitHub Actions"
 
-          sed -i "s/^version:.*/version: ${VERSION}+${{ github.run_number }}/" pubspec.yaml
-          printf '{\n  "latest_version": "%s",\n  "update_message": "A new version is available.",\n  "force": false\n}\n' "$VERSION" > app_version.json
-
-          git add pubspec.yaml app_version.json
-          if git diff --cached --quiet; then
-            echo "Version files already at $VERSION; nothing to commit."
-            exit 0
-          fi
-          git commit -m "CI: Release $VERSION"
-
-          # Reconcile with any commits pushed mid-build so the push stays a
-          # fast-forward (a bare push fails with "[rejected] master -> master
-          # (fetch first)" if another commit landed meanwhile).
+          # Rebuild the version commit on top of the CURRENT master instead of
+          # rebasing the old one.
+          #
+          # `git pull --rebase` replayed the release commit onto a master that
+          # another release job had already bumped. Both commits touch the same
+          # two lines (pubspec.yaml's `version:` and app_version.json), so the
+          # rebase ALWAYS conflicted ("CONFLICT (content): Merge conflict in
+          # app_version.json" + "could not apply ... CI: Release 2.0.302") and
+          # the release was lost with nothing published. Resetting to
+          # origin/master and re-applying the bump cannot conflict: the commit
+          # contains the version bump and nothing else.
           for attempt in 1 2 3; do
-            if git push; then
+            git fetch origin master
+            git reset --hard origin/master
+
+            # Several master pushes in a row start several release jobs, and
+            # the older one can finish last. The app reads the authoritative
+            # version from the GitHub `releases/latest` redirect, so publishing
+            # a stale version AFTER a newer one would make every user offered
+            # the older build. Skip this run instead: master already carries a
+            # newer version, and that one is the release.
+            current="$(sed -n 's/.*"latest_version"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' app_version.json 2>/dev/null | head -1 || true)"
+            if [ -n "$current" ] && [ "$current" != "${VERSION}" ] \
+               && [ "$(printf '%s\n%s\n' "$current" "${VERSION}" | sort -V | tail -1)" = "$current" ]; then
+              echo "::warning::master already carries version $current, which is newer than ${VERSION} — skipping this stale release."
+              echo "SKIP_STALE_RELEASE=true" >> "$GITHUB_ENV"
+              exit 0
+            fi
+
+            sed -i "s/^version:.*/version: ${VERSION}+${{ github.run_number }}/" pubspec.yaml
+            printf '{\n  "latest_version": "%s",\n  "update_message": "A new version is available.",\n  "force": false\n}\n' "$VERSION" > app_version.json
+
+            git add pubspec.yaml app_version.json
+            if git diff --cached --quiet; then
+              echo "Version files already at $VERSION; nothing to commit."
+              exit 0
+            fi
+            git commit -m "CI: Release $VERSION"
+
+            # A bare push fails with "[rejected] master -> master (fetch first)"
+            # if another commit landed meanwhile (a concurrent release job, a
+            # merge). Retry on the fresh base.
+            if git push origin HEAD:master; then
               echo "Pushed $VERSION."
               exit 0
             fi
-            echo "Push rejected (attempt $attempt) — rebasing on origin/master."
-            git pull --rebase origin master
+            echo "Push rejected (attempt $attempt) — retrying on the latest master."
+            sleep 5
           done
           echo "::error::Could not push the version commit after 3 attempts."
           exit 1
+
+      - name: Create GitHub release
+        if: ${{ env.SKIP_STALE_RELEASE != 'true' }}
+        uses: softprops/action-gh-release@v3
+        with:
+          files: |
+            build/release-assets/app-release.aab
+            build/release-assets/app-release.apk
+            build/release-assets/SHA256SUMS
+          tag_name: v${{ env.VERSION }}
+          name: v${{ env.VERSION }}
+          generate_release_notes: true
+          fail_on_unmatched_files: true
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
 
   # ------------------------------------------------------------
   # WEB BUILD & DEPLOY to GitHub Pages
