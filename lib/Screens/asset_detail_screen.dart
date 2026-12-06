@@ -10,6 +10,7 @@ import 'package:money_control/Components/colors.dart';
 import 'package:money_control/Config/app_strings.dart';
 import 'package:money_control/Controllers/currency_controller.dart';
 import 'package:money_control/Services/wealth_service.dart';
+import 'package:money_control/Utils/asset_entry_validation.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 import 'package:money_control/Utils/responsive.dart';
 
@@ -453,6 +454,10 @@ class _AddSheetState extends State<_AddSheet> {
   late final Map<String, String> _dropdownValues;
   late final Map<String, DateTime> _dateValues;
 
+  /// Why the last save was rejected (null when there is nothing to report).
+  /// A rejected save keeps the sheet open and shows this.
+  String? _error;
+
   @override
   void initState() {
     super.initState();
@@ -486,22 +491,53 @@ class _AddSheetState extends State<_AddSheet> {
     super.dispose();
   }
 
-  Future<void> _save() async {
-    // Validate required fields
-    for (final f in widget.config.fields) {
-      if (!f.required) continue;
-      if (f.type == AssetFieldType.date) {
-        if (_dateValues[f.key] == null) return;
-      } else if (f.type == AssetFieldType.number ||
-          f.type == AssetFieldType.text) {
-        if (_controllers[f.key]?.text.trim().isEmpty ?? true) return;
-      }
-    }
+  /// The amount currently typed into the amount field (0 when it holds
+  /// something that is not a number).
+  double amountValue() {
     final amountKey = widget.config.amountField.key;
-    final amountVal = double.tryParse(_controllers[amountKey]?.text.trim() ?? '') ?? 0;
-    if (amountVal <= 0) return;
+    return double.tryParse(_controllers[amountKey]?.text.trim() ?? '') ?? 0;
+  }
 
-    setState(() => _saving = true);
+  /// The user-facing reason a save was rejected.
+  String _errorMessage(AssetEntryRejection rejection) {
+    switch (rejection.error) {
+      case AssetEntryError.missingRequiredField:
+        return '${AppStrings.assetEntryMissingField}: ${rejection.fieldLabel}';
+      case AssetEntryError.invalidAmount:
+        return AppStrings.assetEntryInvalidAmount;
+    }
+  }
+
+  Future<void> _save() async {
+    // Validate required fields.
+    //
+    // These used to be bare `return`s: the sheet stayed open and NOTHING
+    // happened, so a user who missed a required field (or typed 0 into the
+    // amount) got no feedback at all and could not tell a missing field from
+    // a dead button. The reason is now surfaced inline, naming the field.
+    final rejection = validateAssetEntry(
+      fields: widget.config.fields
+          .map(
+            (f) => AssetEntryField(
+              label: f.label,
+              required: f.required,
+              filled: f.type == AssetFieldType.date
+                  ? _dateValues[f.key] != null
+                  : !(_controllers[f.key]?.text.trim().isEmpty ?? true),
+            ),
+          )
+          .toList(),
+      amountValid: amountValue() > 0,
+    );
+    if (rejection != null) {
+      setState(() => _error = _errorMessage(rejection));
+      return;
+    }
+
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     try {
       final data = <String, dynamic>{};
       if (widget.existingId == null) {
@@ -551,6 +587,17 @@ class _AddSheetState extends State<_AddSheet> {
                   padding: EdgeInsets.only(bottom: 12.h),
                   child: _buildField(f, isDark),
                 )),
+            if (_error != null) ...[
+              const SizedBox(height: 4),
+              Text(
+                _error!,
+                key: const ValueKey('asset_sheet_error'),
+                style: TextStyle(
+                  color: AppColors.error,
+                  fontWeight: FontWeight.w600,
+                ),
+              ),
+            ],
             SizedBox(height: 8.h),
             SizedBox(
               width: double.infinity,

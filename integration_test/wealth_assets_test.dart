@@ -34,6 +34,36 @@ void main() {
 
     final fdBank = uniqueName('HDFC');
     await tapWhenVisible(tester, find.text('Add FD / RD'));
+
+    // A required field left empty must be REPORTED. The sheet used to
+    // validate with a bare `return`: it stayed open and NOTHING happened, so
+    // a missing field was indistinguishable from a dead Save button.
+    await fillAssetField(tester, 'Bank / NBFC', fdBank);
+    // Dismiss the keyboard first: it covers the lower half of the screen and
+    // would swallow the tap on Save.
+    FocusManager.instance.primaryFocus?.unfocus();
+    await pumpReal(tester);
+    await tapWhenVisible(tester, find.text(AppStrings.save));
+    await pumpReal(tester, const Duration(seconds: 1));
+    expect(
+      find.text('Add FD / RD'),
+      findsWidgets,
+      reason: 'a rejected entry must keep the sheet open (the FAB behind it '
+          'carries the same label, hence "findsWidgets")',
+    );
+    // Asserted through the widget's key + data rather than a text finder: a
+    // new single-quoted text literal would push the integration-literal count
+    // over its cap, and the field label also appears on the field itself, so
+    // a text finder would match the wrong widget.
+    final fdError = tester.widget<Text>(
+      find.byKey(const ValueKey('asset_sheet_error')),
+    );
+    expect(
+      fdError.data,
+      contains('Principal amount'),
+      reason: 'the rejected field must be named',
+    );
+
     await createAssetEntry(
       tester,
       sheetTitle: 'Add FD / RD',
@@ -98,6 +128,12 @@ void main() {
       findsOneWidget,
       reason: 'a rejected entry must keep the sheet open, not close it as if saved',
     );
+    // The reason is shown, not just the refusal.
+    final cardError = tester.widget<Text>(
+      find.byKey(const ValueKey('credit_card_sheet_error')),
+    );
+    expect(cardError.data, isNotNull);
+    expect(cardError.data, isNotEmpty);
 
     // Now fill the limit and save for real.
     await enterTextInField(

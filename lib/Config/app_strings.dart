@@ -35,6 +35,15 @@ class AppStrings {
   static const String add = 'Add';
   static const String save = 'Save';
 
+  // ---- Wealth assets ----
+  // The generic asset sheet validated its required fields and the amount with
+  // a bare `return`: the sheet stayed open and NOTHING happened, so the user
+  // could not tell a missing field from a broken button. The rejected field is
+  // named so the reason is obvious.
+  static const String assetEntryMissingField = 'Required field missing';
+  static const String assetEntryInvalidAmount =
+      'Enter an amount greater than zero';
+
   // ---- Budget ----
   static const String budgeting = 'Budgeting';
   static const String categoryBudgets = 'Category Budgets';

@@ -239,6 +239,22 @@ mutate "a credit card without a name is accepted" \
   "  if (name.trim().isEmpty && name.trim().length > 5) return CreditCardEntryError.missingName;" \
   "test/liability_engine_test.dart"
 
+# ── Generic asset entry validation ──────────────────────────────────────────
+# The generic wealth-asset sheet used to validate with bare `return`s: it
+# stayed open and NOTHING happened, so a missing required field looked like a
+# dead Save button. These two checks keep the rejection alive.
+mutate "an asset entry with a missing required field is accepted" \
+  "lib/Utils/asset_entry_validation.dart" \
+  "    if (!f.filled) {" \
+  "    if (false) {" \
+  "test/asset_entry_validation_test.dart"
+
+mutate "an asset entry with an invalid amount is accepted" \
+  "lib/Utils/asset_entry_validation.dart" \
+  "  if (!amountValid) {" \
+  "  if (false) {" \
+  "test/asset_entry_validation_test.dart"
+
 echo
 echo "mutation checks: $PASS proved, $FAIL vacuous"
 [ "$FAIL" -eq 0 ]
