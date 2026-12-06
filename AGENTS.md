@@ -62,6 +62,7 @@ On web the phase-2 registrations are staggered with 500 ms delays so the first p
 - Check `mounted` after every `await` before `setState`/`context`.
 - Global dialogs use `Get.overlayContext!`, not `Get.context!`. Never mix `Get.dialog()` with `Navigator.pop()`/`Get.snackbar()` — use `showDialog()` + `Navigator.of(context, rootNavigator: true).pop()` + `ScaffoldMessenger`.
 - A guard that loses its `return;` is invisible: `if (!guard) { }` compiles clean. `test/early_return_guard_test.dart` scans `lib/` for empty `if` bodies. In `Obx` use `return const SizedBox.shrink();`.
+- **A rejected entry must be REPORTED, never dropped silently.** Two asset sheets shipped this bug: the credit-card sheet closed as if the card had been created while nothing was written, and the generic asset sheet (`AssetDetailScreen`) stayed open with a bare `return` and no message — a missing field looked like a dead Save button. Keep the rules in a pure function (`validateCreditCardInput`, `validateAssetEntry`) so a unit test can pin them, and have the sheet stay open with the reason. The same pattern applies to every form that can reject an input.
 - Never build a stream in `build()` — hold it in a nullable field and use `??=`. A stream that depends on a changing filter stays inline.
 - Never `.limit()` the balance stream (it sums all transactions). After restoring from cache, call `LocalCacheService.invalidate(key)`.
 - `Exception("message")`, never `throw "message"`. `CurrencyController.to.currencySymbol.value`, never a literal `₹`.
