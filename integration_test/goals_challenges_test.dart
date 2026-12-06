@@ -13,8 +13,18 @@ void main() {
       await launchAndSignIn(tester, account: TestAccount.pro);
       final isPro = await probePro(tester);
 
+      // `goals` and `challenges` are hidden in the live app_config (an admin
+      // rollout choice). Enable them for this file so both flows are actually
+      // exercised instead of silently skipped when an admin hides a feature.
+      await enableFeatureForTest(tester, 'goals');
+      await enableFeatureForTest(tester, 'challenges');
+
       // ── 1. Goals (pro-gated, in the home AppBar's ⋮ menu) ───────────────────
-      await tapHomeOverflowItem(tester, Icons.flag_outlined);
+      expect(
+        await tapHomeOverflowItem(tester, Icons.flag_outlined),
+        isTrue,
+        reason: 'the Goals shortcut must be reachable in the home overflow menu',
+      );
       await waitFor(
         tester,
         isPro ? find.text(AppStrings.goals) : find.text(AppStrings.monthly),
@@ -31,12 +41,13 @@ void main() {
           find.widgetWithText(TextField, 'e.g. Emergency Fund, New iPhone'),
         );
 
-        await tester.enterText(
+        await enterTextInField(
+          tester,
           find.widgetWithText(TextField, 'e.g. Emergency Fund, New iPhone'),
           goalName,
         );
         await pumpReal(tester);
-        await tester.enterText(find.widgetWithText(TextField, '0.00'), '10000');
+        await enterTextInField(tester, find.widgetWithText(TextField, '0.00'), '10000');
         await pumpReal(tester);
 
         FocusManager.instance.primaryFocus?.unfocus();
@@ -71,10 +82,7 @@ void main() {
         // The edit screen prefills the existing name and saves in place.
         await waitFor(tester, find.text(AppStrings.editGoal));
         final renamedGoal = uniqueName('Renamed');
-        await tester.enterText(
-          find.widgetWithText(TextField, goalName),
-          renamedGoal,
-        );
+        await enterTextInField(tester, find.widgetWithText(TextField, goalName), renamedGoal);
         await pumpReal(tester);
         FocusManager.instance.primaryFocus?.unfocus();
         await pumpAndSettleSafe(tester);
@@ -112,13 +120,13 @@ void main() {
       // from the goal deletion, etc.) is swallowing the AppBar tap.
       await waitFor(tester, find.text(AppStrings.totalBalance));
       await dismissDialogs(tester);
-      if (!await tapHomeOverflowItem(tester, Icons.emoji_events_outlined)) {
-        // An admin has `challenges` hidden, so the entry point is removed for
-        // everyone. Skip rather than hang for the file timeout — the app is
-        // behaving per the feature-flag contract. Re-enable it from Settings →
-        // Admin Utils → Feature Flags to exercise this section.
-        return;
-      }
+      // The flag was enabled above, so the entry MUST be there. Asserting that
+      // keeps the test from going vacuous if the entry point disappears.
+      expect(
+        await tapHomeOverflowItem(tester, Icons.emoji_events_outlined),
+        isTrue,
+        reason: 'the Challenges shortcut must be reachable in the overflow menu',
+      );
       await waitFor(tester, find.text('Savings Challenges'));
       expect(find.text('Active'), findsWidgets);
       expect(find.text('Library'), findsWidgets);
@@ -130,15 +138,13 @@ void main() {
         find.text('Custom Challenge'),
       );
 
-      await tester.enterText(
+      await enterTextInField(
+        tester,
         find.widgetWithText(TextField, 'Challenge Name'),
         challengeName,
       );
       await pumpReal(tester);
-      await tester.enterText(
-        find.widgetWithText(TextField, 'Or enter custom days'),
-        '14',
-      );
+      await enterTextInField(tester, find.widgetWithText(TextField, 'Or enter custom days'), '14');
       await pumpReal(tester);
 
       FocusManager.instance.primaryFocus?.unfocus();

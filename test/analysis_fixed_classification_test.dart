@@ -61,14 +61,21 @@ void main() {
   test('the "other items" breakdown reuses the same classifier end-to-end', () {
     // The card links to a screen that must classify via the shared helper, so
     // the list it shows always reconciles with the card's "other items" figure.
-    final card = File('lib/Screens/analysis.dart').readAsStringSync();
-    expect(card.contains('OtherItemsScreen('), isTrue,
-        reason: 'the daily-limit card must open the breakdown screen');
-    expect(card.contains('_buildOtherItemsCard'), isTrue);
+    final screen = File('lib/Screens/analysis.dart').readAsStringSync();
+    expect(screen.contains('AiOtherItemsCard('), isTrue,
+        reason: 'the analysis screen must render the "other items" card');
 
-    final screen =
+    // The card itself is its own widget (extracted so the `ai_other_items`
+    // kill-switch can be tested) — the link to the breakdown screen lives
+    // there.
+    final card =
+        File('lib/Components/analytics/ai_other_items_card.dart').readAsStringSync();
+    expect(card.contains('OtherItemsScreen('), isTrue,
+        reason: 'the "other items" card must open the breakdown screen');
+
+    final breakdown =
         File('lib/Screens/other_items_screen.dart').readAsStringSync();
-    expect(screen.contains('splitMonthlyExpenses('), isTrue,
+    expect(breakdown.contains('splitMonthlyExpenses('), isTrue,
         reason: 'the breakdown screen must use the shared month-split helper');
 
     final filter = File('lib/Utils/spending_filter.dart').readAsStringSync();

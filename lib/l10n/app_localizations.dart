@@ -1799,6 +1799,24 @@ abstract class AppLocalizations {
   /// **'Enter the amount shown by your bank app'**
   String get creditCardBalanceInputHint;
 
+  /// No description provided for @creditCardErrorBalance.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a valid outstanding balance'**
+  String get creditCardErrorBalance;
+
+  /// No description provided for @creditCardErrorLimit.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter a credit limit greater than zero'**
+  String get creditCardErrorLimit;
+
+  /// No description provided for @creditCardErrorName.
+  ///
+  /// In en, this message translates to:
+  /// **'Enter the card name'**
+  String get creditCardErrorName;
+
   /// No description provided for @creditCardSpentBalance.
   ///
   /// In en, this message translates to:

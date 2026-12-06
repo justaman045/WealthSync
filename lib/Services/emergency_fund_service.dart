@@ -1,4 +1,5 @@
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:get/get.dart';
 import 'package:money_control/Controllers/goals_controller.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
@@ -19,9 +20,26 @@ import 'package:money_control/Utils/wealth_math.dart';
 class EmergencyFundService extends GetxController {
   static EmergencyFundService get to => Get.find();
 
-  final _auth = FirebaseAuth.instance;
+  /// Test seam: the signed-in user's uid.
+  ///
+  /// `null` = read the real session. Set it to drive the target math without
+  /// a live session — the uid is the only thing the service needs from auth,
+  /// and `FirebaseAuth` cannot be faked: its only generative constructor is
+  /// private, so it cannot be subclassed from a test.
+  @visibleForTesting
+  static String? Function()? uidOverride;
 
-  String? get _uid => _auth.currentUser?.uid;
+  /// Clears the test seam. Called by the tests' tear-down.
+  @visibleForTesting
+  static void resetForTest() {
+    uidOverride = null;
+  }
+
+  String? get _uid {
+    final override = uidOverride;
+    if (override != null) return override.call();
+    return FirebaseAuth.instance.currentUser?.uid;
+  }
 
   /// Target = 6 × expected monthly income. Returns 0 when no income is
   /// available (no manual income set and no transaction income detected).
@@ -209,6 +227,22 @@ class EmergencyFundService extends GetxController {
     return Get.find<TransactionController>().totalBalance >= goal.targetAmount;
   }
 
+  /// The workers that re-evaluate the fund when the account changes.
+  ///
+  /// Held so [onClose] can cancel them: the service is deleted on sign-out
+  /// (it is user-scoped), and a worker left alive keeps firing against the
+  /// TransactionController of the account that just signed out.
+  final List<Worker> _workers = [];
+
+  @override
+  void onClose() {
+    for (final worker in _workers) {
+      worker.dispose();
+    }
+    _workers.clear();
+    super.onClose();
+  }
+
   @override
   void onInit() {
     super.onInit();
@@ -226,14 +260,24 @@ class EmergencyFundService extends GetxController {
     () async {
       if (!Get.isRegistered<GoalsController>()) return;
       for (var i = 0; i < 50; i++) {
+        // The account may have been signed out while this waited.
+        if (isClosed) return;
         if (Get.find<GoalsController>().goals.isNotEmpty) break;
         await Future.delayed(const Duration(milliseconds: 100));
       }
+      if (isClosed) return;
       await migrateLegacySeed();
     }();
-    ever(Get.find<TransactionController>().transactions, (_) => checkEligibility());
-    ever(IncomeSettings.mode, (_) => _syncTargetOnIncomeChange());
-    ever(IncomeSettings.manualMonthly, (_) => _syncTargetOnIncomeChange());
+    _workers.add(
+      ever(Get.find<TransactionController>().transactions,
+          (_) => checkEligibility()),
+    );
+    _workers.add(
+      ever(IncomeSettings.mode, (_) => _syncTargetOnIncomeChange()),
+    );
+    _workers.add(
+      ever(IncomeSettings.manualMonthly, (_) => _syncTargetOnIncomeChange()),
+    );
   }
 
   /// Updates the existing emergency fund goal's target to 6 × current expected

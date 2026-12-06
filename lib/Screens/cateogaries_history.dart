@@ -168,8 +168,13 @@ class _CategoriesHistoryScreenState extends State<CategoriesHistoryScreen> {
                   if ((selectedTab == 0 && isIncome) ||
                       (selectedTab == 1 && isExpense)) {
                     final catVal = tx.category ?? 'Uncategorized';
+                    // `netExpense` for an expense row, `netIncome` for an
+                    // income row: what moved, not the gross amount. The
+                    // category total is compared against the category BUDGET
+                    // elsewhere, so it has to be the same money.
+                    final moved = isExpense ? tx.netExpense : tx.netIncome;
                     categoryTotalMap[catVal] =
-                        (categoryTotalMap[catVal] ?? 0.0) + tx.amount.abs();
+                        (categoryTotalMap[catVal] ?? 0.0) + moved;
                   }
                 }
 

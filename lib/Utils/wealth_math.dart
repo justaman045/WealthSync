@@ -504,6 +504,13 @@ double sumIncomeInSalaryWindowThisMonth(
     if (!_isIncomeTx(tx, uid)) continue;
     final tDate = tx.date as DateTime;
 
+    // Future-dated income has not been received yet, so it must not count
+    // toward this month's expectation. `incomeByMonth` applies the same rule;
+    // without it here a salary scheduled for later in the first week (entered
+    // on the 1st, paid on the 5th) inflated the expected income and the
+    // daily limit for the whole month.
+    if (tDate.isAfter(ref)) continue;
+
     final inFirstWeekCurrent = (tDate.year == year && tDate.month == month && tDate.day >= 1 && tDate.day <= 7);
     final isLwmPrev = (tDate.year == lwmPrev.year && tDate.month == lwmPrev.month && tDate.day == lwmPrev.day);
     if (inFirstWeekCurrent || isLwmPrev) {

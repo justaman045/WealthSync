@@ -19,6 +19,38 @@ import 'package:money_control/l10n/app_localizations.dart';
 class AnimatedSplashScreen extends StatefulWidget {
   const AnimatedSplashScreen({super.key});
 
+  /// The three onboarding pages, in order.
+  ///
+  /// Static and pure on purpose: the copy comes from the ARB, and the
+  /// progression "Get Started → Continue → Let's Start" only reads as a
+  /// progression if the three pages actually differ. A copy edit that made
+  /// two pages identical would leave a screen that repeats itself with no
+  /// test noticing.
+  @visibleForTesting
+  static List<SplashData> pagesFor(AppLocalizations l10n) => [
+        SplashData(
+          bgColor: AppColors.primary,
+          image: 'assets/salary.png',
+          headline: l10n.splashHeadlineSaveMoney,
+          subtitle: l10n.splashSubtitleSaveMoney,
+          buttonText: l10n.splashGetStarted,
+        ),
+        SplashData(
+          bgColor: AppColors.primaryPress,
+          image: 'assets/accounting.png',
+          headline: l10n.splashHeadlineTrackExpenses,
+          subtitle: l10n.splashSubtitleTrackExpenses,
+          buttonText: l10n.splashContinue,
+        ),
+        SplashData(
+          bgColor: AppColors.secondary,
+          image: 'assets/wallet.png',
+          headline: l10n.splashHeadlineFillWallet,
+          subtitle: l10n.splashSubtitleFillWallet,
+          buttonText: l10n.splashLetsStart,
+        ),
+      ];
+
   @override
   State<AnimatedSplashScreen> createState() => _AnimatedSplashScreenState();
 }
@@ -26,29 +58,8 @@ class AnimatedSplashScreen extends StatefulWidget {
 class _AnimatedSplashScreenState extends State<AnimatedSplashScreen> {
   int currentIndex = 0;
 
-  List<SplashData> _pages(AppLocalizations l10n) => [
-    SplashData(
-      bgColor: AppColors.primary,
-      image: 'assets/salary.png',
-      headline: l10n.splashHeadlineSaveMoney,
-      subtitle: l10n.splashSubtitleSaveMoney,
-      buttonText: l10n.splashGetStarted,
-    ),
-    SplashData(
-      bgColor: AppColors.primaryPress,
-      image: 'assets/accounting.png',
-      headline: l10n.splashHeadlineTrackExpenses,
-      subtitle: l10n.splashSubtitleTrackExpenses,
-      buttonText: l10n.splashContinue,
-    ),
-    SplashData(
-      bgColor: AppColors.secondary,
-      image: 'assets/wallet.png',
-      headline: l10n.splashHeadlineFillWallet,
-      subtitle: l10n.splashSubtitleFillWallet,
-      buttonText: l10n.splashLetsStart,
-    ),
-  ];
+  List<SplashData> _pages(AppLocalizations l10n) =>
+      AnimatedSplashScreen.pagesFor(l10n);
 
   void _nextPage(int pageCount) {
     if (currentIndex < pageCount - 1) {

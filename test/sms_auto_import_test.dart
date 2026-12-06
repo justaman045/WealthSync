@@ -18,6 +18,94 @@ void main() {
     });
   });
 
+  group('which imported rows trigger a budget alert', () {
+    SmsTransaction row({
+      required bool isDebit,
+      required String category,
+      double amount = 500,
+    }) =>
+        SmsTransaction(
+          sender: 'BANK',
+          body: 'txn',
+          date: DateTime(2026, 11, 1),
+          amount: amount,
+          merchant: 'Merchant',
+          isDebit: isDebit,
+          category: category,
+        );
+
+    test('a debit row is checked', () {
+      expect(
+        SmsService.budgetCategoriesFor([row(isDebit: true, category: 'Food')]),
+        {'Food'},
+      );
+    });
+
+    test('a credit row is never checked', () {
+      // A credit is money coming IN — it can never push a category over its
+      // spending budget.
+      expect(
+        SmsService.budgetCategoriesFor([
+          row(isDebit: false, category: 'Salary'),
+        ]),
+        isEmpty,
+      );
+    });
+
+    test('the amount sign does not decide — the direction does', () {
+      // SmsTransaction.amount is UNSIGNED; the direction lives in `isDebit`
+      // and is only applied to the sign at write time. Filtering on
+      // `amount < 0` therefore never selected a row, and the budget alert
+      // could never fire on a bulk SMS import.
+      expect(
+        SmsService.budgetCategoriesFor([
+          row(isDebit: true, category: 'Food', amount: 500),
+        ]),
+        {'Food'},
+        reason: 'a debit of a POSITIVE amount is still an expense',
+      );
+      expect(
+        SmsService.budgetCategoriesFor([
+          row(isDebit: false, category: 'Food', amount: 500),
+        ]),
+        isEmpty,
+        reason: 'a credit of a positive amount is not an expense',
+      );
+    });
+
+    test('the category is canonicalised to the budget document name', () {
+      // The budget document id is the category's display name, so an
+      // imported "food" has to be checked as "Food" or the budget is not
+      // found.
+      expect(
+        SmsService.budgetCategoriesFor([
+          row(isDebit: true, category: 'food'),
+        ]),
+        {'Food'},
+      );
+    });
+
+    test('an empty category is skipped', () {
+      expect(
+        SmsService.budgetCategoriesFor([
+          row(isDebit: true, category: ''),
+        ]),
+        isEmpty,
+      );
+    });
+
+    test('the same category is reported once', () {
+      expect(
+        SmsService.budgetCategoriesFor([
+          row(isDebit: true, category: 'Food'),
+          row(isDebit: true, category: 'food'),
+          row(isDebit: true, category: 'Food'),
+        ]),
+        {'Food'},
+      );
+    });
+  });
+
   group('setAutoImportEnabled', () {
     test('enabling flips the flag and seeds the watermark to ~now', () async {
       SharedPreferences.setMockInitialValues({'user_email': 'auto@test.com'});

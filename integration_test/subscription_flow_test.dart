@@ -43,9 +43,21 @@ void main() {
     expect(find.text('New Subscription'), findsOneWidget);
 
     final name = uniqueName('NetflixTest');
-    await tester.enterText(find.byType(TextFormField).at(0), name);
+    // `tester.enterText` is a no-op under the integration binding (the fake
+    // keyboard is disabled, so the injected editing state never reaches the
+    // field). `enterTextInField` taps first — which opens the real input
+    // connection — and then verifies the text actually landed.
+    await enterTextInField(
+      tester,
+      find.widgetWithText(TextFormField, 'Name (e.g. Netflix)'),
+      name,
+    );
     await pumpReal(tester);
-    await tester.enterText(find.byType(TextFormField).at(1), '499');
+    await enterTextInField(
+      tester,
+      find.widgetWithText(TextFormField, 'Amount'),
+      '499',
+    );
     await pumpReal(tester);
 
     // Save — then wait for the sheet to actually close (its 'New Subscription'

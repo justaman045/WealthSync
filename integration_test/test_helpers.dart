@@ -15,8 +15,10 @@ import 'package:get/get.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:money_control/Components/bottom_nav_bar.dart';
 import 'package:money_control/Config/app_strings.dart';
+import 'package:money_control/Config/feature_flags.dart';
 import 'package:money_control/firebase_options.dart';
 import 'package:money_control/main.dart' as app;
+import 'package:money_control/Services/feature_flag_service.dart';
 import 'package:money_control/Services/performance_controller.dart';
 import 'package:path_provider/path_provider.dart';
 import 'test_credentials.dart';
@@ -202,6 +204,143 @@ Future<void> pumpReal(
   await tester.pump();
 }
 
+/// The [EditableTextState] of the field matched by [finder], or null when it
+/// cannot be resolved (the widget is gone, or the finder does not resolve to
+/// a single [EditableText]).
+EditableTextState? _fieldState(WidgetTester tester, Finder finder) {
+  try {
+    return tester.state<EditableTextState>(
+      find.descendant(of: finder.first, matching: find.byType(EditableText)),
+    );
+  } catch (_) {
+    return null;
+  }
+}
+
+/// The text currently held by the field matched by [finder], or null when it
+/// cannot be read (the widget is gone, or the finder does not resolve to a
+/// single [EditableText]).
+String? readFieldText(WidgetTester tester, Finder finder) {
+  try {
+    final state = tester.state<EditableTextState>(
+      find.descendant(of: finder.first, matching: find.byType(EditableText)),
+    );
+    return state.currentTextEditingValue.text;
+  } catch (_) {
+    return null;
+  }
+}
+
+/// True when [after] plausibly holds [expected].
+///
+/// A strict equality check is too brittle: the app may reformat what it was
+/// given ('150' -> '150.00', '50000' -> '50,000'). The digit comparison below
+/// covers that, while a non-numeric mismatch ('Free Account' vs
+/// 'UpdatedName') stays a mismatch. An empty [expected] means "the field must
+/// be empty" — otherwise a dropped "clear" would look like a success.
+bool _fieldTextMatches(String after, String expected) {
+  if (expected.isEmpty) return after.trim().isEmpty;
+  if (after.contains(expected)) return true;
+  final a = after.replaceAll(RegExp(r'[^0-9.]'), '');
+  final e = expected.replaceAll(RegExp(r'[^0-9.]'), '');
+  if (e.isEmpty) return false;
+  final av = double.tryParse(a);
+  final ev = double.tryParse(e);
+  return av != null && ev != null && av == ev;
+}
+
+/// True when the field matched by [finder] currently holds the focus.
+bool _isFieldFocused(WidgetTester tester, Finder finder) {
+  return _fieldState(tester, finder)?.widget.focusNode.hasFocus ?? false;
+}
+
+/// Types [text] into the field matched by [finder] on a real device.
+///
+/// `WidgetTester.enterText` is SILENTLY BROKEN under `integration_test`.
+///
+/// The integration binding disables the fake keyboard
+/// (`IntegrationTestWidgetsFlutterBinding.registerTestTextInput` is false), so
+/// the REAL Android IME owns `SystemChannels.textInput` and there is no
+/// `TestTextInput` mock to deliver an editing state to. `WidgetTester
+/// .enterText` -> `showKeyboard` only asks the field to request focus
+/// *programmatically* (`FocusNode.requestFocus`), which does NOT open an
+/// input connection in the live binding — and Flutter routes
+/// `TextInputClient.updateEditingState` to the *current* connection
+/// (`TextInput._currentConnection`), so with no connection open the injected
+/// text is dropped on the floor. The field keeps its prefilled value, the test
+/// "types" nothing, and the save silently persists the old value. That is
+/// exactly how the profile-rename E2E saved "Free Account" instead of
+/// "UpdatedName".
+///
+/// A real tap is the only thing the live IME reacts to: it focuses the field
+/// and opens the input connection. This helper therefore taps the field
+/// first, injects the editing state, and then VERIFIES that the text really
+/// changed — a dropped injection fails loudly instead of quietly writing the
+/// wrong value to Firestore.
+///
+/// [expectedText] overrides what the field is checked against (defaults to
+/// [text]).
+///
+/// The verification reads the field through the [EditableTextState] captured
+/// BEFORE the injection, not through [finder] again: a finder whose predicate
+/// depends on the field's own content (e.g. "the amount field holding 800")
+/// stops matching the moment the new text lands, which would make a
+/// successful injection look like a failure.
+Future<void> enterTextInField(
+  WidgetTester tester,
+  Finder finder,
+  String text, {
+  String? expectedText,
+  int attempts = 3,
+}) async {
+  final expected = expectedText ?? text;
+  for (var attempt = 0; attempt < attempts; attempt++) {
+    // Dismiss the keyboard of the PREVIOUS field before moving to another
+    // one: it covers the lower half of the screen and would swallow the tap.
+    // The field itself is left alone — repeatedly typing into the same field
+    // (e.g. the search bar) must not dismiss its keyboard, because some
+    // screens react to a focus loss by closing the search.
+    if (!_isFieldFocused(tester, finder)) {
+      FocusManager.instance.primaryFocus?.unfocus();
+      await pumpReal(tester, const Duration(milliseconds: 250));
+    }
+    await scrollUntilVisible(tester, finder);
+    if (finder.evaluate().isEmpty) {
+      await pumpReal(tester);
+      continue;
+    }
+    // Capture the state before typing: the finder may stop matching once the
+    // field's content changes.
+    final state = _fieldState(tester, finder);
+    await tester.tap(finder.first, warnIfMissed: false);
+    // The IME needs real time to attach; a virtual-clock pump is not enough.
+    await pumpReal(tester, const Duration(milliseconds: 500));
+    try {
+      tester.testTextInput.enterText(text);
+    } catch (e) {
+      debugPrint('enterTextInField: IME injection failed: $e');
+    }
+    await pumpReal(tester, const Duration(milliseconds: 350));
+    String? after;
+    try {
+      after = state?.currentTextEditingValue.text;
+    } catch (_) {
+      // The field was rebuilt; fall back to the finder.
+      after = readFieldText(tester, finder);
+    }
+    if (after != null && _fieldTextMatches(after, expected)) return;
+    debugPrint(
+      'enterTextInField: attempt ${attempt + 1}/$attempts did not land '
+      '(field="${after ?? '<unreadable>'}", expected="$expected")',
+    );
+  }
+  fail(
+    'Could not enter "$text" into ${finder.toString()}. The IME never '
+    'attached to the field (live-binding text injection is dropped without '
+    'an open input connection).',
+  );
+}
+
 /// Taps through the 3-page welcome walkthrough (splash pre-login or onboarding
 /// post-login) when present. Safe to call at any point; no-ops when absent.
 /// Polls (real time) up to 30s for the first splash page, because a cold app
@@ -263,7 +402,7 @@ Future<bool> completeOnboardingIfNeeded(
   // dropdown (its default is fine) and the referral field is optional.
   final budgetField = find.byType(TextFormField);
   if (budgetField.evaluate().isNotEmpty) {
-    await tester.enterText(budgetField.first, '50000');
+    await enterTextInField(tester, budgetField.first, '50000');
     await pumpReal(tester);
     FocusManager.instance.primaryFocus?.unfocus();
     await pumpReal(tester);
@@ -589,9 +728,9 @@ Future<bool> loginIfNeeded(
       await pumpReal(tester);
       continue;
     }
-    await tester.enterText(emailField, email);
+    await enterTextInField(tester, emailField, email);
     await pumpReal(tester);
-    await tester.enterText(passwordField, password);
+    await enterTextInField(tester, passwordField, password);
     await pumpReal(tester);
 
     // Dismiss the keyboard so the Sign In button is not covered on the
@@ -847,21 +986,55 @@ Future<Map<String, dynamic>> snapshotUserProfile() async {
 
 /// Restores fields captured by [snapshotUserProfile] (best-effort, never
 /// throws — a cleanup failure must not mask the test's real result).
+///
+/// Every mutable field the snapshot does NOT contain is DELETED first. A
+/// plain merge would only put the old values back and leave whatever the test
+/// wrote in place — that is how "UpdatedName" / "UpdatedLast" / "1234567890"
+/// accumulated on the shared fixture account and then leaked into the form's
+/// prefill on every later run.
 Future<void> restoreUserProfile(Map<String, dynamic> snapshot) async {
   final email = FirebaseAuth.instance.currentUser?.email;
   if (email == null) return;
   try {
     final doc = FirebaseFirestore.instance.collection('users').doc(email);
-    if (snapshot.isEmpty) {
-      // Nothing was set before the test ran: remove the fields it created.
-      await doc.update({
-        for (final k in _mutableProfileFields) k: FieldValue.delete(),
-      });
-    } else {
-      await doc.set(snapshot, SetOptions(merge: true));
-    }
+    final stale = <String, Object>{
+      for (final k in _mutableProfileFields)
+        if (!snapshot.containsKey(k)) k: FieldValue.delete(),
+    };
+    if (stale.isNotEmpty) await doc.update(stale);
+    if (snapshot.isNotEmpty) await doc.set(snapshot, SetOptions(merge: true));
   } catch (e) {
     debugPrint('restoreUserProfile error: $e');
+  }
+}
+
+/// Clears the editable profile fields so a profile-editing test starts from a
+/// known state.
+///
+/// `clearAccountData` only wipes subcollections, so the profile document keeps
+/// whatever an earlier (possibly failed) run wrote. A stale firstName, phone
+/// or dob then leaks into the form's prefill and makes the assertions depend
+/// on the history of the account instead of on the code under test.
+///
+/// `age` is kept (it gates the Wealth tab) unless [keepAge] is false, and is
+/// repaired to a numeric 30 when it is missing or stored as a string.
+Future<void> resetUserProfileFields({bool keepAge = true}) async {
+  final email = FirebaseAuth.instance.currentUser?.email;
+  if (email == null) return;
+  try {
+    final doc = FirebaseFirestore.instance.collection('users').doc(email);
+    final data = (await doc.get()).data() ?? const {};
+    final deletes = <String, Object>{
+      for (final k in _mutableProfileFields)
+        if (!keepAge || k != 'age') k: FieldValue.delete(),
+    };
+    await doc.update(deletes);
+    final age = data['age'];
+    if (keepAge && (age is! num || age <= 0)) {
+      await doc.set({'age': 30}, SetOptions(merge: true));
+    }
+  } catch (e) {
+    debugPrint('resetUserProfileFields error: $e');
   }
 }
 
@@ -953,7 +1126,7 @@ Future<void> ensureCategoryExists(
   await pumpAndSettleSafe(tester);
 
   final newCatField = find.byType(TextField).last;
-  await tester.enterText(newCatField, categoryName);
+  await enterTextInField(tester, newCatField, categoryName);
   await pumpAndSettleSafe(tester);
 
   final dialogAddButton = find.descendant(
@@ -1011,9 +1184,13 @@ Future<void> createTransaction(
   await pumpAndSettleSafe(tester);
 
   // Amount field (hint '0.00') then Sender/Recipient field (hint 'Enter name').
-  await tester.enterText(find.widgetWithText(TextField, '0.00'), amount);
+  await enterTextInField(tester, find.widgetWithText(TextField, '0.00'), amount);
   await pumpAndSettleSafe(tester);
-  await tester.enterText(find.widgetWithText(TextField, 'Enter name'), name);
+  await enterTextInField(
+    tester,
+    find.widgetWithText(TextField, 'Enter name'),
+    name,
+  );
   await pumpAndSettleSafe(tester);
 
   FocusManager.instance.primaryFocus?.unfocus();
@@ -1102,6 +1279,51 @@ Finder _navBarIcon(WidgetTester tester, IconData icon) {
   return find.byIcon(icon);
 }
 
+/// Forces a feature flag to `enabled` for the remainder of this test file.
+///
+/// The global `app_config/feature_flags` doc is a PRODUCTION rollout control:
+/// the admin can hide a feature for everyone (today `challenges`, `forecast`
+/// and `home_month_summary` are hidden). An E2E suite that honours that config
+/// silently stops covering those features, so a feature could ship broken
+/// behind a green suite — and a routine admin toggle would break CI.
+///
+/// The override is test-only: it mutates the in-memory status map through the
+/// existing `@visibleForTesting` seam and NEVER writes the doc. Every file runs
+/// in its own app launch, so nothing leaks into the next one. The gating
+/// behaviour itself (hidden -> removed) stays covered by the unit suite
+/// (test/feature_flags_test.dart, test/feature_gate_test.dart).
+///
+/// Call it before the first tap that needs the feature: the home overflow menu
+/// is rebuilt every time it opens, so an enabled flag shows up immediately.
+Future<void> enableFeatureForTest(
+  WidgetTester tester,
+  String flagKey, {
+  int seconds = 30,
+}) async {
+  if (!Get.isRegistered<FeatureFlagService>()) return;
+  final service = FeatureFlagService.to;
+  // Wait for the first server snapshot: applying the override before it lands
+  // would let that snapshot overwrite it a moment later.
+  for (var i = 0; i < seconds; i++) {
+    if (service.rawStatuses.isNotEmpty) break;
+    await pumpReal(tester);
+  }
+  // Apply and VERIFY — a late snapshot can clobber the override, so re-apply
+  // until the flag actually reads `enabled`.
+  for (var i = 0; i < 10; i++) {
+    if (service.isEnabled(flagKey)) break;
+    service.applyRaw({
+      ...service.rawStatuses,
+      flagKey: FeatureStatus.enabled,
+    });
+    await pumpReal(tester);
+  }
+  if (!service.isEnabled(flagKey)) {
+    fail('Could not enable feature flag "$flagKey" for this test');
+  }
+  await pumpAndSettleSafe(tester);
+}
+
 /// True when [finder] matches a widget rendered on the actual page (above the
 /// bottom nav pill). Rejects matches that only exist as the always-visible
 /// bottom-nav labels (e.g. 'Settings'), which are present even when the target
@@ -1121,6 +1343,47 @@ bool _markerOnPage(WidgetTester tester, Finder finder) {
   return false;
 }
 
+/// Closes the top-most modal bottom sheet and reports whether it is gone.
+///
+/// The corner tap at (10, 10) is NOT safe on a device: on the emulator the
+/// Android status bar owns the top ~24 logical pixels, so the gesture never
+/// reaches the Flutter view and the sheet stays open. A sheet left open blocks
+/// every tap that follows — the widgets behind it are still in the tree, so a
+/// finder matches them and the tap lands on the sheet instead of the button.
+/// That is how the loan-tracker E2E ended up "tapping" the loan card's Remove
+/// button through the open schedule sheet and waiting for a dialog that could
+/// never appear.
+///
+/// The drag comes first because it is the one gesture that works on every
+/// sheet this app shows (they are all DraggableScrollableSheet based); the
+/// barrier tap is the fallback for sheets that are not draggable, and it
+/// deliberately avoids the status bar.
+Future<bool> closeTopSheet(WidgetTester tester) async {
+  for (var i = 0; i < 8; i++) {
+    if (find.byType(BottomSheet).evaluate().isEmpty) return true;
+    final draggable = find.byType(DraggableScrollableSheet);
+    if (draggable.evaluate().isNotEmpty) {
+      await tester.drag(
+        draggable.first,
+        const Offset(0, 400),
+        warnIfMissed: false,
+      );
+    } else {
+      final sheets = find.byType(BottomSheet);
+      final rect = tester.getRect(sheets.first);
+      // Stay clear of the Android status bar: a tap inside it is swallowed by
+      // the system UI and never reaches the app.
+      final inset = tester.view.padding.top / tester.view.devicePixelRatio;
+      final safeTop = (inset + 8).clamp(0, double.infinity).toDouble();
+      final y = rect.top > safeTop + 8 ? rect.top - 12 : safeTop;
+      await tester.tapAt(Offset(10, y));
+    }
+    await pumpAndSettleSafe(tester);
+    await pumpReal(tester, const Duration(milliseconds: 400));
+  }
+  return find.byType(BottomSheet).evaluate().isEmpty;
+}
+
 /// Dismisses modal overlays that would otherwise swallow taps. The main one is
 /// the Wealth "Smart Wealth Builder" age prompt: selecting the Settings tab
 /// eagerly builds every intermediate page — including the Wealth page, whose
@@ -1129,6 +1392,11 @@ bool _markerOnPage(WidgetTester tester, Finder finder) {
 /// SharedPreferences), so it never reappears for the rest of the session.
 /// Other Dialog/AlertDialog/BottomSheet/SnackBar overlays are dismissed via a
 /// top-left barrier tap.
+///
+/// KNOWN LIMITATION: the barrier tap targets the very top-left corner, which
+/// on a device is the Android status bar — the gesture never reaches the
+/// Flutter view, so the overlay is NOT dismissed. Use [closeTopSheet] when a
+/// sheet really has to go away.
 Future<void> dismissDialogs(WidgetTester tester, {int seconds = 8}) async {
   for (var i = 0; i < seconds * 4; i++) {
     if (find.text(AppStrings.showAllCards).evaluate().isNotEmpty) {
@@ -1341,7 +1609,7 @@ Future<void> fillAssetField(
 ) async {
   await scrollUntilVisible(tester, find.widgetWithText(TextField, label));
   await pumpReal(tester);
-  await tester.enterText(find.widgetWithText(TextField, label), value);
+  await enterTextInField(tester, find.widgetWithText(TextField, label), value);
   await pumpReal(tester);
 }
 

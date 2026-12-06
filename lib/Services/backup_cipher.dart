@@ -24,8 +24,11 @@ import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 ///
 /// Failure policy, in both directions:
 /// - If the key cannot be read or created, [seal] returns `null` and the caller
-///   writes plaintext. A backup that cannot be read back is the one failure
-///   this whole file exists to avoid, so degraded storage beats no backup.
+///   FAILS CLOSED: the on-device mirror is a complete copy of the user's
+///   financial history, so writing it in the clear would contradict the
+///   privacy policy and the whole point of this file. The caller reports that
+///   the secure backup is unavailable and keeps the previous (sealed) copy;
+///   the cloud copy remains the authoritative one.
 /// - [open] returns `null` for a payload it cannot authenticate (corrupted,
 ///   truncated, or sealed with a key this install no longer has) — a backup
 ///   written on another install is unrecoverable by design, and the Firestore
@@ -51,6 +54,10 @@ class BackupCipher {
   /// backup runs after every transaction write).
   static Future<SecretKey?>? _cachedKey;
 
+  /// Whether the platform keystore is forced to look unavailable. Only the
+  /// test seam sets this.
+  static bool _keyUnavailableForTest = false;
+
   /// Test seam: replaces the keystore-backed key.
   @visibleForTesting
   static void useKeyForTest(List<int> bytes) {
@@ -60,16 +67,31 @@ class BackupCipher {
   @visibleForTesting
   static void resetForTest() {
     _cachedKey = null;
+    _keyUnavailableForTest = false;
   }
 
   static Future<SecretKey?> _key() {
     return _cachedKey ??= _loadKey();
   }
 
+  /// Test seam: makes the platform keystore look unavailable.
+  ///
+  /// The fail-closed path (no key → no encrypted payload → the caller refuses
+  /// the plaintext write) is the one policy that must never regress, and it
+  /// cannot be exercised by "there happens to be no keystore on this host" —
+  /// a CI machine with libsecret installed would have a key and the test
+  /// would pass for the wrong reason.
   @visibleForTesting
-  static Future<SecretKey?> loadKeyForTest() => _loadKey();
+  static void setKeyUnavailableForTest(bool unavailable) {
+    _keyUnavailableForTest = unavailable;
+    _cachedKey = null;
+  }
 
   static Future<SecretKey?> _loadKey() async {
+    if (_keyUnavailableForTest) {
+      debugPrint('[BackupCipher] secure storage unavailable (forced)');
+      return null;
+    }
     try {
       const storage = FlutterSecureStorage();
       final stored = await storage.read(key: _keyName);

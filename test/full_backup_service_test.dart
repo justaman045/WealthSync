@@ -975,10 +975,10 @@ void main() {
 
     test('a safety copy older than a week is pruned', () async {
       final stale = DateTime.now().subtract(const Duration(days: 8));
-      final stamp = '${stale.year.toString().padLeft(4, '0')}-'
-          '${stale.month.toString().padLeft(2, '0')}-'
-          '${stale.day.toString().padLeft(2, '0')}';
-      final old = File('${tempDir.path}/full_a_b_com_$stamp.json');
+      final old = File(
+        '${tempDir.path}/'
+        '${FullBackupService.debugSafetyCopyFileName('a@b.com', stale)}',
+      );
       await old.writeAsString('[]');
 
       await FullBackupService.writeLocalSnapshot(archiveWith(5));
@@ -994,7 +994,8 @@ void main() {
 
       // Truncated/corrupt live file (a kill mid-write, a bad restore).
       await File(
-        '${tempDir.path}/full_a_b_com.json',
+        '${tempDir.path}/'
+        '${FullBackupService.debugSnapshotFileName('a@b.com')}',
       ).writeAsString('{"not":"an archive"}');
 
       final read = await FullBackupService.readLocalSnapshot('a@b.com');
@@ -1003,6 +1004,36 @@ void main() {
         read!.documentCount,
         5,
         reason: 'the copy taken before the 9-document write',
+      );
+    });
+
+    test('a snapshot written before the collision fix is still found',
+        () async {
+      // The pre-collision-fix file name is the readable address alone. An
+      // install that wrote one before the fix must still find it.
+      final legacy = File('${tempDir.path}/full_a_b_com.json');
+      await legacy.writeAsString(archiveWith(2).toJson());
+
+      final read = await FullBackupService.readLocalSnapshot('a@b.com');
+      expect(read, isNotNull);
+      expect(read!.documentCount, 2);
+    });
+
+    test('a similarly named account\'s legacy safety copy is not picked up',
+        () async {
+      // The legacy name of `a@b.com` was the prefix `full_a_b_com_`, which is
+      // also the prefix of the account `a@b.com_xyz`'s legacy copies
+      // (`full_a_b_com_xyz_2026-01-01.json`). Matching on the prefix alone
+      // let one account read another account's backup.
+      final other = File(
+        '${tempDir.path}/full_a_b_com_xyz_2026-01-01.json',
+      );
+      await other.writeAsString(archiveWith(99).toJson());
+
+      expect(
+        await FullBackupService.readLocalSnapshot('a@b.com'),
+        isNull,
+        reason: 'the safety copy of another account was read as this one\'s',
       );
     });
   });

@@ -18,6 +18,8 @@ import 'package:money_control/Services/cache_service.dart';
 import 'package:money_control/Services/offline_queue.dart';
 import 'package:money_control/Services/income_settings.dart';
 import 'package:money_control/Services/savings_settings.dart';
+import 'package:money_control/Services/emergency_fund_settings.dart';
+import 'package:money_control/Services/emergency_fund_service.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
 import 'package:money_control/Controllers/profile_controller.dart';
 import 'package:money_control/Controllers/analytics_controller.dart';
@@ -268,6 +270,19 @@ class AuthController extends GetxController {
   /// so a sign-out triggered by the auth stream leaked the previous account's
   /// audit state into the next session. One list, one owner.
   static Future<void> disposeUserScopedState() async {
+    // The emergency-fund service is user-scoped too: it watches the
+    // TransactionController, migrates the legacy bank-seeded goal and reads
+    // the account's income settings. It was registered `permanent: true` and
+    // never deleted, so after the first sign-out its workers stayed bound to
+    // the DELETED TransactionController (the eligibility prompt never fired
+    // again), its legacy-seed migration never ran for the next account (the
+    // seed was counted twice in Net worth) and it kept the previous
+    // account's emergency-fund setting.
+    //
+    // Deleted FIRST: it depends on the controllers deleted below.
+    if (Get.isRegistered<EmergencyFundService>()) {
+      Get.delete<EmergencyFundService>(force: true);
+    }
     if (Get.isRegistered<TransactionController>()) {
       Get.delete<TransactionController>(force: true);
     }
@@ -311,6 +326,10 @@ class AuthController extends GetxController {
     // device must not carry into the next account.
     await IncomeSettings.reset();
     await SavingsSettings.reset();
+    // The emergency-fund opt-out is device-global too (the key holds no
+    // email), so the next account inherited the previous one's "off" and the
+    // feature was silently disabled for them.
+    await EmergencyFundSettings.reset();
     // The offline queue is device-global (not user-scoped). Left intact, the
     // next account's `syncPendingTransactions()` would replay the previous
     // account's queued writes into the new account (wrong `senderId`/owner).

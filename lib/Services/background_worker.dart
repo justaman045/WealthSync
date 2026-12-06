@@ -16,10 +16,14 @@ import 'package:money_control/firebase_options.dart';
 import 'package:package_info_plus/package_info_plus.dart';
 import 'package:money_control/Services/recurring_service.dart';
 import 'package:money_control/Models/recurring_payment_model.dart';
+import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Services/sms_service.dart';
 import 'package:money_control/Services/full_backup_service.dart';
 import 'package:money_control/Services/widget_service.dart';
 import 'package:money_control/Services/notification_service.dart';
+import 'package:money_control/Services/local_backup_service.dart';
+import 'package:money_control/Services/budget_service.dart';
+import 'package:money_control/Utils/wealth_math.dart';
 import 'package:money_control/Platform/permission_platform.dart';
 import 'package:money_control/Utils/version_utils.dart';
 
@@ -46,7 +50,7 @@ class BackgroundWorker {
     // runs. `test/platform_contract_test.dart` enforces that they stay in sync.
     // `taskName` is the value `callbackDispatcher` receives back.
     await Workmanager().registerPeriodicTask(
-      'periodic_checks_unique_v2', // Changed name to ensure fresh policy
+      periodicTaskUniqueName,
       taskName,
       frequency: smsScanInterval,
       existingWorkPolicy: ExistingPeriodicWorkPolicy.update,
@@ -100,6 +104,14 @@ class BackgroundWorker {
     await plugin.initialize(
       const InitializationSettings(
         android: AndroidInitializationSettings('@mipmap/ic_launcher'),
+        // iOS settings are REQUIRED — the plugin throws without them. The
+        // permission itself is requested in the foreground (the background
+        // isolate cannot show a prompt).
+        iOS: DarwinInitializationSettings(
+          requestAlertPermission: false,
+          requestBadgePermission: false,
+          requestSoundPermission: false,
+        ),
       ),
     );
 
@@ -115,6 +127,11 @@ class BackgroundWorker {
 
     final NotificationDetails details = NotificationDetails(
       android: androidDetails,
+      iOS: const DarwinNotificationDetails(
+        presentAlert: true,
+        presentBadge: true,
+        presentSound: true,
+      ),
     );
 
     final id = Random.secure().nextInt(2147483647);
@@ -144,6 +161,29 @@ class BackgroundWorker {
 
 /// Task name used by WorkManager
 const String taskName = "periodic_task";
+
+/// The unique name of the periodic task — and the BGTaskScheduler identifier
+/// iOS schedules and dispatches it under.
+///
+/// It MUST be the same string in `ios/Runner/AppDelegate.swift`
+/// (`periodicTaskIdentifier`) and in `BGTaskSchedulerPermittedIdentifiers` in
+/// `ios/Runner/Info.plist`; `test/platform_contract_test.dart` keeps all three
+/// in sync.
+const String periodicTaskUniqueName = 'periodic_checks_unique_v2';
+
+/// Whether [task] is the periodic task this app registered.
+///
+/// Android hands the `taskName` ("periodic_task") back to the Dart callback,
+/// but iOS IGNORES the `taskName` and hands the `uniqueName`
+/// ("periodic_checks_unique_v2") back instead — the plugin documents it as
+/// "ignored on iOS where you should use [uniqueName]".
+///
+/// Guarding on the `taskName` alone therefore rejected every iOS dispatch,
+/// and NO background work (SMS auto-import, inactivity reminder, daily
+/// insights/snapshot, update check, recurring payments, weekly digest) ever
+/// ran on iOS — with no error anywhere.
+bool isPeriodicTask(String task) =>
+    task == taskName || task == periodicTaskUniqueName;
 
 /// Preference key for the "Expense Reminder" toggle (Settings → General → Automation).
 const String transactionReminderEnabledKey = 'transaction_reminder_enabled';
@@ -183,7 +223,7 @@ bool shouldSendInactivityReminder({
 @pragma('vm:entry-point')
 void callbackDispatcher() {
   Workmanager().executeTask((task, inputData) async {
-    if (task == taskName) {
+    if (isPeriodicTask(task)) {
       // 1. Initialize Firebase (Required for Firestore)
       try {
         await Firebase.initializeApp(
@@ -375,6 +415,57 @@ bool shouldRunDailySnapshot({
   return true;
 }
 
+/// Why the daily full-account snapshot did (or did not) run.
+enum DailySnapshotDecision {
+  /// The snapshot may run now.
+  run,
+
+  /// The `full_backup` kill-switch is `hidden`: the admin switched the whole
+  /// feature off, so no work happens at all.
+  hiddenByFlag,
+
+  /// There is no signed-in user on this device: nothing to snapshot.
+  noUser,
+
+  /// The daily schedule says it is not due yet — before 22:00, already done
+  /// today, or an attempt happened within the last hour.
+  notDue,
+}
+
+/// Decides whether the daily full-account snapshot may run right now.
+///
+/// The `full_backup` kill-switch is the only admin control over this
+/// background job: `hidden` halts the work completely, `comingSoon` is a
+/// UI-level state and does NOT stop the backup, and a missing key means
+/// enabled (the same default the rest of the app uses).
+///
+/// Public and pure on purpose: the decision is the part that is easy to get
+/// subtly wrong — an admin hides the feature and the nightly backup keeps
+/// copying the whole account anyway — and a private branch inside the
+/// Workmanager dispatcher could not be pinned by a test at all.
+DailySnapshotDecision decideDailySnapshot({
+  required Map<String, String> flags,
+  required DateTime now,
+  required String? userEmail,
+  required String? lastSuccessDay,
+  required int? lastAttemptMs,
+}) {
+  if (_flagHidden(flags, 'full_backup')) {
+    return DailySnapshotDecision.hiddenByFlag;
+  }
+  if (userEmail == null || userEmail.isEmpty) {
+    return DailySnapshotDecision.noUser;
+  }
+  if (!shouldRunDailySnapshot(
+    now: now,
+    lastSuccessDay: lastSuccessDay,
+    lastAttemptMs: lastAttemptMs,
+  )) {
+    return DailySnapshotDecision.notDue;
+  }
+  return DailySnapshotDecision.run;
+}
+
 /// Takes an automatic snapshot of the *whole* account once a day.
 ///
 /// The user-downloaded archive is the real safety net, but it only exists if
@@ -398,32 +489,36 @@ Future<void> _checkDailySnapshot(
   SharedPreferences prefs,
   Map<String, String> flags,
 ) async {
-  if (_flagHidden(flags, 'full_backup')) return;
-
   final now = DateTime.now();
   final todayStr = DateFormat('yyyy-MM-dd').format(now);
   final userEmail = prefs.getString('user_email');
-  if (userEmail == null || userEmail.isEmpty) return;
 
   // Per-user keys: a shared device must not swallow another user's snapshot.
   final dayKey = 'last_full_snapshot_day_$userEmail';
   final attemptKey = 'last_full_snapshot_attempt_$userEmail';
 
-  if (!shouldRunDailySnapshot(
+  // One decision, one place: the kill-switch, the signed-in user and the
+  // daily schedule are all folded together by [decideDailySnapshot] so the
+  // rules can be pinned by a test.
+  final decision = decideDailySnapshot(
+    flags: flags,
     now: now,
+    userEmail: userEmail,
     lastSuccessDay: prefs.getString(dayKey),
     lastAttemptMs: prefs.getInt(attemptKey),
-  )) {
-    return;
-  }
+  );
+  if (decision != DailySnapshotDecision.run) return;
+
+  // `run` implies a non-empty userEmail (the decision says so).
+  final email = userEmail!;
 
   await prefs.setInt(attemptKey, now.millisecondsSinceEpoch);
 
   try {
-    final archive = await FullBackupService.capture(userEmail);
+    final archive = await FullBackupService.capture(email);
     await FullBackupService.writeLocalSnapshot(archive);
     developer.log(
-      'Daily snapshot: ${archive.documentCount} items for $userEmail',
+      'Daily snapshot: ${archive.documentCount} items for $email',
     );
     // Only a successful run closes the day; a failure leaves the day open
     // so the next hourly attempt can still save it.
@@ -635,6 +730,11 @@ Future<int> _processSmsMessages(
     const uuid = Uuid();
     final batch = db.batch();
     final seenKeys = <String>{};
+    // The expense rows this run imported, so the budget alerts can be raised
+    // for them — the foreground importer does the same. Which of them count is
+    // decided by [SmsService.budgetCategoriesFor], the one rule every import
+    // path shares.
+    final importedRows = <SmsTransaction>[];
 
     for (final msg in newBankMessages) {
       final parsed = SmsService.parseMessage(
@@ -675,11 +775,11 @@ Future<int> _processSmsMessages(
             : (parsed.merchant != 'Unknown' && parsed.merchant.isNotEmpty
                   ? parsed.merchant
                   : (parsed.sender.isNotEmpty ? parsed.sender : 'Bank Credit')),
-        'recipientId': parsed.isDebit ? 'External' : uid,
-        'senderId': parsed.isDebit ? uid : 'External',
+        'recipientId': parsed.isDebit ? kExternalCounterparty : uid,
+        'senderId': parsed.isDebit ? uid : kExternalCounterparty,
         'date': Timestamp.fromDate(parsed.date),
         'createdAt': FieldValue.serverTimestamp(),
-        'category': parsed.category,
+        'category': titleCaseCategory(parsed.category),
         'status': 'success',
         'type': parsed.isDebit ? 'debit' : 'credit',
         'note': 'Auto-imported from SMS',
@@ -688,10 +788,36 @@ Future<int> _processSmsMessages(
       });
 
       imported++;
+      importedRows.add(parsed);
     }
 
     if (imported > 0) {
       await batch.commit();
+      // The on-device mirror must cover EVERY transaction write, this one
+      // included. Without it, an account wiped before the next foreground
+      // write lost the auto-imported rows entirely.
+      try {
+        await LocalBackupService.backupUserTransactions(
+          userEmail,
+          reportErrors: false,
+        );
+      } catch (e) {
+        // The backup is best-effort here: a failure must not abort the
+        // import that already succeeded.
+        developer.log('Background SMS backup failed: $e');
+      }
+      // Bulk imports bypass the add/edit screens that normally raise the
+      // alert, so a file that blew a budget stayed silent.
+      for (final category in SmsService.budgetCategoriesFor(importedRows)) {
+        try {
+          await BudgetService.checkBudgetExceeded(
+            userId: userEmail,
+            category: category,
+          );
+        } catch (e) {
+          developer.log('Background SMS budget check failed: $e');
+        }
+      }
       await _updateWidgetBalance(userEmail);
       // Remember that transactions were recorded — this suppresses the
       // "haven't added expenses" inactivity reminder for the next 6 hours.

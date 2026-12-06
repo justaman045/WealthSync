@@ -12,7 +12,6 @@ import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
-import 'package:money_control/Platform/notification_platform.dart';
 import 'package:money_control/Components/methods.dart';
 import 'package:money_control/Utils/web_reload_stub.dart'
     if (dart.library.html) 'package:money_control/Utils/web_reload_web.dart';
@@ -318,30 +317,50 @@ Future<void> mainCommon({bool isTest = false}) async {
   // Check biometrics on launch
   await bioService.checkBiometricOnLaunch();
 
-  // Init Notifications with callback
-  await NotificationService.init(
-    onDidReceiveNotificationResponse: (response) {
-      // Biometric lock: a locked app must never let a notification deep-link
-      // push content over the lock screen.
-      if (bioService.lockActive && !bioService.isAuthenticated.value) {
-        return;
-      }
-      switch (response.payload) {
-        case 'budget':
-          // Route budget alerts to the budget screen (respect the kill-switch;
-          // a hidden budget flag must not open the UI).
-          if (FeatureFlagService.to.isHidden('budget')) {
+  // Init Notifications with callback.
+  //
+  // Guarded: the notification plugin is an optional feature, and a failure
+  // here would abort `mainCommon` BEFORE `runApp` — the app would never
+  // paint a screen. (This is not hypothetical: the plugin throws on iOS when
+  // the Darwin settings are missing, which they were.)
+  try {
+    await NotificationService.init(
+      onDidReceiveNotificationResponse: (response) {
+        // Biometric lock: a locked app must never let a notification deep-link
+        // push content over the lock screen.
+        if (bioService.lockActive && !bioService.isAuthenticated.value) {
+          return;
+        }
+        // A signed-out app must not push the main shell (or any app screen)
+        // over the login screen: the shell reads the signed-in user's data, so
+        // it renders an empty home — and the user is left staring at a screen
+        // they never asked for, on top of the login form. A notification tap
+        // while signed out is a no-op; signing in lands on home anyway.
+        if (FirebaseAuth.instance.currentUser == null) {
+          debugPrint(
+            'Notification tap ignored: the app is signed out.',
+          );
+          return;
+        }
+        switch (response.payload) {
+          case 'budget':
+            // Route budget alerts to the budget screen (respect the kill-switch;
+            // a hidden budget flag must not open the UI).
+            if (FeatureFlagService.to.isHidden('budget')) {
+              Get.to(() => const MainShell());
+            } else {
+              Get.to(() => const CategoryBudgetScreen());
+            }
+          case 'subscription':
+            Get.to(() => const SubscriptionScreen());
+          default:
             Get.to(() => const MainShell());
-          } else {
-            Get.to(() => const CategoryBudgetScreen());
-          }
-        case 'subscription':
-          Get.to(() => const SubscriptionScreen());
-        default:
-          Get.to(() => const MainShell());
-      }
-    },
-  );
+        }
+      },
+    );
+  } catch (e) {
+    debugPrint('NotificationService.init failed at startup: $e');
+  }
 
   runApp(RootApp(isTest: isTest));
 }
@@ -368,11 +387,9 @@ Future<void> _deferredStartup(bool isTest) async {
 
   await step('Notification permission request', () async {
     if (!isTest && !kIsWeb) {
-      await FlutterLocalNotificationsPlugin()
-          .resolvePlatformSpecificImplementation<
-            AndroidFlutterLocalNotificationsPlugin
-          >()
-          ?.requestNotificationsPermission();
+      // Android 13+ needs POST_NOTIFICATIONS; iOS needs the alert/badge/sound
+      // grant and silently drops every notification until it is given.
+      await NotificationService.requestPermission();
     }
   });
 
@@ -389,6 +406,15 @@ Future<void> _deferredStartup(bool isTest) async {
 // Load theme BEFORE app builds
 
 // ---- ROOT APP ----
+
+/// Whether [email] still needs onboarding.
+///
+/// Delegates to [OnboardingStatus] so this check and
+/// `AuthController.routeAfterSignIn` cannot disagree about a session. The
+/// per-email stamping rule lives with the extracted implementation.
+Future<bool> _checkOnboardingStatus(String email) =>
+    OnboardingStatus.isOnboardedFor(email);
+
 class RootApp extends StatefulWidget {
   final bool isTest;
   const RootApp({super.key, this.isTest = false});
@@ -405,6 +431,62 @@ class _RootAppState extends State<RootApp> with WidgetsBindingObserver {
   Worker? _widgetUnlockWorker;
   Worker? _reconnectWorker;
 
+  // ---- SESSION LIFECYCLE ----
+  //
+  // The auth listener lives HERE, not in the route-level AuthChecker. The
+  // checker is the Navigator's `home:` route, and the first successful
+  // sign-in replaces it with `Get.offAll` — which removes every route below
+  // the new one and takes the checker (and its listener) with it. The app was
+  // then left with no owner for the auth stream at all: the sign-out teardown
+  // never ran, the second sign-in in the same process skipped the whole
+  // session lifecycle (phase-2 controllers, interrupted-deletion resume,
+  // analytics attribution), and the home-widget queue stayed pinned to "not
+  // ready" forever.
+  //
+  // This State is the app root: it lives as long as the process does.
+  StreamSubscription<User?>? _authSub;
+
+  /// The uid whose session has already been handled. Guards against
+  /// re-processing the same session (the initState call vs the first stream
+  /// emission).
+  String? _handledUid;
+
+  /// Whether the SIGNED-OUT state has already been handled.
+  ///
+  /// The signed-out state needs a marker of its own: a null uid cannot
+  /// double as both "already handled" and "not handled yet". With a single
+  /// null marker, the retry reset in the catch block (`_handledUid = null`)
+  /// made the NEXT sign-out look like a duplicate of an already-handled
+  /// signed-out state — so the teardown was skipped and the previous
+  /// account's controllers, caches and analytics id survived into the next
+  /// session.
+  bool _handledSignedOut = false;
+
+  /// Whether a SIGNED-IN session has already been handled in this process.
+  ///
+  /// This is what separates a real sign-out from the "signed out" the app
+  /// reports at COLD START. On web the JS SDK restores the persisted session
+  /// asynchronously, so `FirebaseAuth.instance.currentUser` is null when
+  /// `initState` reads it even for a signed-in user; on native the same
+  /// window exists before the persisted session is restored.
+  ///
+  /// Running the teardown on that cold-start null was destructive: the
+  /// teardown is async (file I/O for the caches, the offline queue and the
+  /// local backup), so it could land AFTER the restored session had already
+  /// started and wipe ITS state — the analytics user id (`setUserId(null)`
+  /// after the restored session's `setUserId(uid)`), the queued home-widget
+  /// tap that launched the app, the offline queue and the local cache.
+  ///
+  /// A teardown is only meaningful once a session existed in this process:
+  /// at cold start there is no user-scoped state to tear down. The offline
+  /// queue does not need it either — `syncPendingTransactions` already drops
+  /// queued writes whose `ownerEmail`/`ownerUid` is not the signed-in user,
+  /// so a stale queue can never land in another account.
+  bool _handledAnyUser = false;
+
+  /// Whether the one-time on-device backup has run for the current session.
+  bool _didInitialBackup = false;
+
   @override
   void initState() {
     super.initState();
@@ -412,233 +494,10 @@ class _RootAppState extends State<RootApp> with WidgetsBindingObserver {
     WidgetsBinding.instance.addObserver(this);
     _initWidgetClickHandling();
     _initReconnectHandling();
+    _initAuthSession();
   }
 
-  /// Reconnect handling: the offline banner promises "changes will sync when
-  /// you reconnect", but the queued writes were only replayed at startup and
-  /// sign-in. A stream that exhausted its retries also stayed dead for the
-  /// rest of the session. Both are recoverable the moment the device is back
-  /// online, so that is when we do it.
-  void _initReconnectHandling() {
-    if (!Get.isRegistered<ConnectivityController>()) return;
-    _reconnectWorker = ever<bool>(ConnectivityController.to.isOnline, (online) {
-      if (!online) return;
-      unawaited(syncPendingTransactions().catchError((Object e) {
-        debugPrint('Reconnect: offline queue flush failed: $e');
-      }));
-      if (Get.isRegistered<TransactionController>()) {
-        Get.find<TransactionController>().refreshStreamsIfDead();
-      }
-    });
-  }
-
-  void _initWidgetClickHandling() {
-    if (kIsWeb) return;
-    // Kill-switch: a `hidden` home_widget flag makes widget taps dead — the
-    // feature reads as if it never existed (no cold/warm-start navigation).
-    if (FeatureFlagService.to.isHidden('home_widget')) return;
-
-    // A tap can arrive at any moment — during the splash, on the login screen,
-    // mid-onboarding, or behind the biometric lock. Nothing is routed from the
-    // listener itself: the action is queued and drained once the main shell is
-    // on screen and the lock is open (see [_flushWidgetActions]).
-    _widgetPendingWorker = ever<WidgetAction?>(
-      WidgetActionQueue.pending,
-      (_) => _flushWidgetActions(),
-    );
-    _widgetReadyWorker = ever<bool>(
-      WidgetActionQueue.ready,
-      (_) => _flushWidgetActions(),
-    );
-    _widgetUnlockWorker = ever<bool>(_bioService.isAuthenticated, (value) {
-      if (value) _flushWidgetActions();
-    });
-
-    // Cold start: app opened via widget tap
-    HomeWidget.initiallyLaunchedFromHomeWidget()
-        .then((uri) {
-          final action = parseWidgetAction(uri);
-          if (action != null) WidgetActionQueue.push(action);
-        })
-        .catchError((e) {
-          debugPrint('HomeWidget error: $e');
-        });
-    // Warm start: app already running when widget tapped
-    _widgetClickSub = HomeWidget.widgetClicked.listen((uri) {
-      final action = parseWidgetAction(uri);
-      if (action != null) WidgetActionQueue.push(action);
-    });
-  }
-
-  /// Routes a queued widget action only when it cannot land on top of the
-  /// splash, the login screen, onboarding, or the biometric lock.
-  void _flushWidgetActions() {
-    if (!WidgetActionQueue.ready.value) return;
-    // Biometric lock: a locked device must never let a widget tap push content
-    // over the lock screen. The action stays queued until the unlock.
-    if (_bioService.lockActive && !_bioService.isAuthenticated.value) return;
-    final action = WidgetActionQueue.take();
-    if (action == null) return;
-    switch (action) {
-      case WidgetAction.addTransaction:
-        Get.to(() => const PaymentScreen(type: PaymentType.send));
-    }
-  }
-
-  @override
-  void dispose() {
-    _widgetClickSub?.cancel();
-    _widgetPendingWorker?.dispose();
-    _widgetReadyWorker?.dispose();
-    _widgetUnlockWorker?.dispose();
-    _reconnectWorker?.dispose();
-    WidgetsBinding.instance.removeObserver(this);
-    super.dispose();
-  }
-
-  @override
-  void didChangeAppLifecycleState(AppLifecycleState state) {
-    if (state == AppLifecycleState.paused) {
-      // Lock app when backgrounded
-      if (_bioService.lockActive) {
-        _bioService.isAuthenticated.value = false;
-      }
-    } else if (state == AppLifecycleState.resumed) {
-      // Trigger auth on resume
-      if (_bioService.lockActive &&
-          !_bioService.isAuthenticated.value) {
-        _bioService.authenticate();
-      }
-      // Check subscription on resume (skip on web — Firestore 12.7.0 SDK bug
-      // corrupts internal state when listeners re-open into a broken session)
-      if (!kIsWeb) SubscriptionController.to.checkSubscriptionStatus();
-      // A stream that gave up retrying while the app was backgrounded can be
-      // re-opened now; nothing else recovers it until the app restarts.
-      if (Get.isRegistered<TransactionController>()) {
-        Get.find<TransactionController>().refreshStreamsIfDead();
-      }
-    }
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    return ScreenUtilInit(
-      designSize: const Size(390, 844),
-      builder: (_, __) {
-        return GetMaterialApp(
-          scaffoldMessengerKey: rootScaffoldMessengerKey,
-          debugShowCheckedModeBanner: false,
-          title: "WealthSync",
-          defaultTransition: Transition.fadeIn,
-          transitionDuration: const Duration(milliseconds: 300),
-          themeMode: themeController.themeMode,
-          theme: buildLightTheme(),
-          darkTheme: buildDarkTheme(),
-          localizationsDelegates: AppLocalizations.localizationsDelegates,
-          supportedLocales: AppLocalizations.supportedLocales,
-          builder: (appContext, child) {
-            final width = MediaQuery.of(appContext).size.width;
-            if (width > 600) {
-              final designWidth = max(390.0, width / 1.3);
-              ScreenUtil.init(appContext, designSize: Size(designWidth, 844));
-            }
-            return child ?? const SizedBox.shrink();
-          },
-          home: Obx(() {
-            if (_bioService.lockActive &&
-                !_bioService.isAuthenticated.value) {
-              return Scaffold(
-                body: Center(
-                  child: Column(
-                    mainAxisAlignment: MainAxisAlignment.center,
-                    children: [
-                      Icon(Icons.lock_outline, size: 64.sp,
-                          color: Colors.grey),
-                      SizedBox(height: 16.h),
-                      Text(
-                        "App Locked",
-                        style: TextStyle(
-                          fontSize: 20.sp,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-                      SizedBox(height: 8.h),
-                      Text(
-                        "Authenticate to continue",
-                        style: TextStyle(fontSize: 14.sp,
-                            color: Colors.grey),
-                      ),
-                      SizedBox(height: 24.h),
-                      FilledButton.icon(
-                        onPressed: () async {
-                          final messenger = ScaffoldMessenger.of(context);
-                          final ok = await _bioService.authenticate();
-                          if (!ok) {
-                            messenger.showSnackBar(
-                              const SnackBar(
-                                content: Text(
-                                    "Authentication failed. Try again."),
-                              ),
-                            );
-                          }
-                        },
-                        icon: const Icon(Icons.fingerprint),
-                        label: const Text("Unlock"),
-                      ),
-                    ],
-                  ),
-                ),
-              );
-            }
-            return AuthChecker(isTest: widget.isTest);
-          }),
-        );
-      },
-    );
-  }
-}
-
-// ---- AUTH CHECK ----
-class AuthChecker extends StatefulWidget {
-  final bool isTest;
-  const AuthChecker({super.key, this.isTest = false});
-
-  @override
-  State<AuthChecker> createState() => _AuthCheckerState();
-}
-
-class _AuthCheckerState extends State<AuthChecker> {
-  /// Hoisted out of build(): a stream built inline re-registers its
-  /// listener on every rebuild.
-  Stream<User?>? _authStream;
-
-  /// Cache for the onboarding check's future, keyed by email. Building the
-  /// future inline in build() re-ran the Firestore read on every rebuild; the
-  /// cache is recomputed only when the signed-in email changes.
-  String? _onboardingFutureEmail;
-  Future<bool>? _onboardingFuture;
-
-  bool _didInitialBackup = false;
-  StreamSubscription<User?>? _authSub;
-
-  /// UID of the session already handled by [_handleAuthChange]. Used to dedupe
-  /// the synchronous current-user call from the stream's first emission
-  /// (replaces the old `.skip(1)`).
-  ///
-  /// `.skip(1)` was racy on native: when a persisted session restores AFTER
-  /// initState reads `currentUser == null`, the restored user becomes the first
-  /// stream emission and gets dropped — Phase-2 controllers then never
-  /// register, while home still renders via the StreamBuilder below (a silent
-  /// failure). Dedupe-by-uid keeps the web flow's single-run guarantee without
-  /// dropping a legitimate first emission.
-  String? _handledUid;
-
-  @override
-  void initState() {
-    super.initState();
-    if (!widget.isTest) {
-      unawaited(UpdateChecker.checkForUpdate());
-    }
+  void _initAuthSession() {
     _handleAuthChange(FirebaseAuth.instance.currentUser);
     _authSub = FirebaseAuth.instance
         .authStateChanges()
@@ -657,8 +516,23 @@ class _AuthCheckerState extends State<AuthChecker> {
     // emission), but never drop a null→user transition — a null first
     // emission is also a no-op, so deduping it is harmless.
     final uid = user?.uid;
-    if (uid == _handledUid) return;
-    _handledUid = uid;
+    if (uid == null) {
+      // A cold start that reports "signed out" is NOT a sign-out: the
+      // persisted session may still be restoring (web restores it
+      // asynchronously, so `currentUser` is null at startup). Tearing the
+      // session down here destroyed the state of the session that was about
+      // to start — see [_handledAnyUser]. Nothing is user-scoped yet at this
+      // point, so there is nothing to tear down.
+      if (!_handledAnyUser) return;
+      if (_handledSignedOut) return;
+      _handledSignedOut = true;
+      _handledUid = null;
+    } else {
+      if (uid == _handledUid) return;
+      _handledUid = uid;
+      _handledSignedOut = false;
+      _handledAnyUser = true;
+    }
     // Attribute crashes/events to this account. Set here (once per uid, on every
     // sign-in path incl. a restored cold-start session) and cleared in
     // AuthController.disposeUserScopedState — the single teardown list.
@@ -798,6 +672,16 @@ class _AuthCheckerState extends State<AuthChecker> {
         // Bail if a new user signed in while a stale logout/verification
         // invocation was in flight — never tear down the fresh session.
         if (authStale()) return;
+        // The app-lifetime owner of the home-widget readiness flag. The main
+        // shell publishes "ready" when it owns the frame, but it cannot
+        // publish "not ready": its State is disposed on any route swap, and a
+        // dispose that clears the flag can land after the replacement shell
+        // has already published "ready" (the shortcut then stays dead for the
+        // rest of the process). A sign-out is the one moment the flag must
+        // drop, and this is the app-lifetime place that knows about it — and
+        // it must happen BEFORE the async teardown, so a widget tap that
+        // arrives in between is not routed over the login screen.
+        WidgetActionQueue.markReady(false);
         // One shared teardown list (AuthController owns it) so a stream-driven
         // sign-out cannot leak state that the explicit sign-out path clears —
         // that drift had already cost us AuditController. Awaited for the same
@@ -828,23 +712,229 @@ class _AuthCheckerState extends State<AuthChecker> {
       // broken half-session alive.
       debugPrint('Auth change handler error: $e');
       _handledUid = null;
+      _handledSignedOut = false;
     }
   }
 
-  /// Whether [email] still needs onboarding.
-  ///
-  /// Delegates to [OnboardingStatus] so this root check and
-  /// `AuthController.routeAfterSignIn` cannot disagree about a session. The
-  /// per-email stamping rule lives with the extracted implementation.
-  Future<bool> _checkOnboardingStatus(String email) =>
-      OnboardingStatus.isOnboardedFor(email);
+  /// Reconnect handling: the offline banner promises "changes will sync when
+  /// you reconnect", but the queued writes were only replayed at startup and
+  /// sign-in. A stream that exhausted its retries also stayed dead for the
+  /// rest of the session. Both are recoverable the moment the device is back
+  /// online, so that is when we do it.
+  void _initReconnectHandling() {
+    if (!Get.isRegistered<ConnectivityController>()) return;
+    _reconnectWorker = ever<bool>(ConnectivityController.to.isOnline, (online) {
+      if (!online) return;
+      unawaited(syncPendingTransactions().catchError((Object e) {
+        debugPrint('Reconnect: offline queue flush failed: $e');
+      }));
+      if (Get.isRegistered<TransactionController>()) {
+        Get.find<TransactionController>().refreshStreamsIfDead();
+      }
+    });
+  }
+
+  void _initWidgetClickHandling() {
+    if (kIsWeb) return;
+    // Kill-switch: a `hidden` home_widget flag makes widget taps dead — the
+    // feature reads as if it never existed (no cold/warm-start navigation).
+    if (FeatureFlagService.to.isHidden('home_widget')) return;
+
+    // A tap can arrive at any moment — during the splash, on the login screen,
+    // mid-onboarding, or behind the biometric lock. Nothing is routed from the
+    // listener itself: the action is queued and drained once the main shell is
+    // on screen and the lock is open (see [_flushWidgetActions]).
+    _widgetPendingWorker = ever<WidgetAction?>(
+      WidgetActionQueue.pending,
+      (_) => _flushWidgetActions(),
+    );
+    _widgetReadyWorker = ever<bool>(
+      WidgetActionQueue.ready,
+      (_) => _flushWidgetActions(),
+    );
+    _widgetUnlockWorker = ever<bool>(_bioService.isAuthenticated, (value) {
+      if (value) _flushWidgetActions();
+    });
+
+    // Cold start: app opened via widget tap
+    HomeWidget.initiallyLaunchedFromHomeWidget()
+        .then((uri) {
+          final action = parseWidgetAction(uri);
+          if (action != null) WidgetActionQueue.push(action);
+        })
+        .catchError((e) {
+          debugPrint('HomeWidget error: $e');
+        });
+    // Warm start: app already running when widget tapped
+    _widgetClickSub = HomeWidget.widgetClicked.listen((uri) {
+      final action = parseWidgetAction(uri);
+      if (action != null) WidgetActionQueue.push(action);
+    });
+  }
+
+  /// Routes a queued widget action only when it cannot land on top of the
+  /// splash, the login screen, onboarding, or the biometric lock.
+  void _flushWidgetActions() {
+    if (!WidgetActionQueue.ready.value) return;
+    // Biometric lock: a locked device must never let a widget tap push content
+    // over the lock screen. The action stays queued until the unlock.
+    if (_bioService.lockActive && !_bioService.isAuthenticated.value) return;
+    final action = WidgetActionQueue.take();
+    if (action == null) return;
+    switch (action) {
+      case WidgetAction.addTransaction:
+        Get.to(() => const PaymentScreen(type: PaymentType.send));
+    }
+  }
+
+  @override
+  void dispose() {
+    _authSub?.cancel();
+    _widgetClickSub?.cancel();
+    _widgetPendingWorker?.dispose();
+    _widgetReadyWorker?.dispose();
+    _widgetUnlockWorker?.dispose();
+    _reconnectWorker?.dispose();
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.paused) {
+      // Lock app when backgrounded
+      if (_bioService.lockActive) {
+        _bioService.isAuthenticated.value = false;
+      }
+    } else if (state == AppLifecycleState.resumed) {
+      // Trigger auth on resume
+      if (_bioService.lockActive &&
+          !_bioService.isAuthenticated.value) {
+        _bioService.authenticate();
+      }
+      // Check subscription on resume (skip on web — Firestore 12.7.0 SDK bug
+      // corrupts internal state when listeners re-open into a broken session)
+      if (!kIsWeb) SubscriptionController.to.checkSubscriptionStatus();
+      // A stream that gave up retrying while the app was backgrounded can be
+      // re-opened now; nothing else recovers it until the app restarts.
+      if (Get.isRegistered<TransactionController>()) {
+        Get.find<TransactionController>().refreshStreamsIfDead();
+      }
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    return ScreenUtilInit(
+      designSize: const Size(390, 844),
+      builder: (_, __) {
+        return GetMaterialApp(
+          scaffoldMessengerKey: rootScaffoldMessengerKey,
+          debugShowCheckedModeBanner: false,
+          title: "WealthSync",
+          defaultTransition: Transition.fadeIn,
+          transitionDuration: const Duration(milliseconds: 300),
+          themeMode: themeController.themeMode,
+          theme: buildLightTheme(),
+          darkTheme: buildDarkTheme(),
+          localizationsDelegates: AppLocalizations.localizationsDelegates,
+          supportedLocales: AppLocalizations.supportedLocales,
+          builder: (appContext, child) {
+            final width = MediaQuery.of(appContext).size.width;
+            if (width > 600) {
+              final designWidth = max(390.0, width / 1.3);
+              ScreenUtil.init(appContext, designSize: Size(designWidth, 844));
+            }
+            return child ?? const SizedBox.shrink();
+          },
+          home: Obx(() {
+            if (_bioService.lockActive &&
+                !_bioService.isAuthenticated.value) {
+              return Scaffold(
+                body: Center(
+                  child: Column(
+                    mainAxisAlignment: MainAxisAlignment.center,
+                    children: [
+                      Icon(Icons.lock_outline, size: 64.sp,
+                          color: Colors.grey),
+                      SizedBox(height: 16.h),
+                      Text(
+                        "App Locked",
+                        style: TextStyle(
+                          fontSize: 20.sp,
+                          fontWeight: FontWeight.bold,
+                        ),
+                      ),
+                      SizedBox(height: 8.h),
+                      Text(
+                        "Authenticate to continue",
+                        style: TextStyle(fontSize: 14.sp,
+                            color: Colors.grey),
+                      ),
+                      SizedBox(height: 24.h),
+                      FilledButton.icon(
+                        onPressed: () async {
+                          final messenger = ScaffoldMessenger.of(context);
+                          final ok = await _bioService.authenticate();
+                          if (!ok) {
+                            messenger.showSnackBar(
+                              const SnackBar(
+                                content: Text(
+                                    "Authentication failed. Try again."),
+                              ),
+                            );
+                          }
+                        },
+                        icon: const Icon(Icons.fingerprint),
+                        label: const Text("Unlock"),
+                      ),
+                    ],
+                  ),
+                ),
+              );
+            }
+            return AuthChecker(isTest: widget.isTest);
+          }),
+        );
+      },
+    );
+  }
+}
+
+// ---- AUTH CHECK ----
+class AuthChecker extends StatefulWidget {
+  final bool isTest;
+  const AuthChecker({super.key, this.isTest = false});
+
+  @override
+  State<AuthChecker> createState() => _AuthCheckerState();
+}
+
+class _AuthCheckerState extends State<AuthChecker> {
+  /// Hoisted out of build(): a stream built inline re-registers its
+  /// listener on every rebuild.
+  Stream<User?>? _authStream;
+
+  /// Cache for the onboarding check's future, keyed by email. Building the
+  /// future inline in build() re-ran the Firestore read on every rebuild; the
+  /// cache is recomputed only when the signed-in email changes.
+  String? _onboardingFutureEmail;
+  Future<bool>? _onboardingFuture;
+
+  @override
+  void initState() {
+    super.initState();
+    if (!widget.isTest) {
+      unawaited(UpdateChecker.checkForUpdate());
+    }
+  }
+
 
   @override
   void dispose() {
     // The shell is going away (sign-out, or the biometric lock replacing this
     // subtree), so a widget tap must be queued again instead of routed.
     WidgetActionQueue.markReady(false);
-    _authSub?.cancel();
     super.dispose();
   }
 

@@ -3,6 +3,7 @@ import 'dart:io';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:money_control/Services/income_settings.dart';
 import 'package:money_control/Services/savings_settings.dart';
+import 'package:money_control/Services/emergency_fund_settings.dart';
 import 'package:money_control/Services/sms_service.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 import 'package:shared_preferences/shared_preferences.dart';
@@ -59,6 +60,13 @@ void main() {
       'RecurringService.resetCache()',
       'IncomeSettings.reset()',
       'SavingsSettings.reset()',
+      'EmergencyFundSettings.reset()',
+      // The emergency-fund service is user-scoped: it watches the
+      // TransactionController, migrates the legacy bank-seeded goal and reads
+      // the account's income settings. Left registered across a sign-out, its
+      // workers stayed bound to the deleted controller and its one-shot
+      // legacy-seed migration never ran for the next account.
+      'Get.delete<EmergencyFundService>',
     ]) {
       expect(
         body.contains(call),
@@ -109,6 +117,20 @@ void main() {
     final prefs = await SharedPreferences.getInstance();
     expect(prefs.getInt(SavingsSettings.rateKey), isNull);
     expect(SavingsSettings.percent.value, SavingsSettings.defaultPercent);
+  });
+
+  test('EmergencyFundSettings.reset clears prefs and restores the default',
+      () async {
+    // The key holds no email, so the opt-out is device-global: account A
+    // switching the emergency fund off must not disable it for account B.
+    SharedPreferences.setMockInitialValues({EmergencyFundSettings.enabledKey: false});
+    await EmergencyFundSettings.load();
+    expect(EmergencyFundSettings.enabled.value, isFalse);
+
+    await EmergencyFundSettings.reset();
+    final prefs = await SharedPreferences.getInstance();
+    expect(prefs.getBool(EmergencyFundSettings.enabledKey), isNull);
+    expect(EmergencyFundSettings.enabled.value, isTrue);
   });
 
   test('the extractor returns a non-empty body for a real method', () {

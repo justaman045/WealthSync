@@ -2,6 +2,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_screenutil/flutter_screenutil.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:get/get.dart';
+import 'package:money_control/Controllers/auth_controller.dart';
 import 'package:money_control/Screens/loginscreen.dart';
 import 'package:money_control/Services/error_handler.dart';
 import 'package:money_control/Services/full_backup_service.dart';
@@ -55,6 +56,17 @@ class _DeactivateAccountScreenState extends State<DeactivateAccountScreen> {
       // navigation-only "logout" after a delay) means the app tears the dead
       // session down immediately, so no authenticated screen is left on the
       // stack showing data the user no longer owns.
+      //
+      // The user-scoped teardown is invoked EXPLICITLY, not left to the auth
+      // stream: the delete path is the one place where the account's cloud
+      // data is already gone while the in-memory state still is, and a failed
+      // or skipped sign-out would leave the previous account's controllers,
+      // caches and analytics id alive on a shared device.
+      try {
+        await AuthController.disposeUserScopedState();
+      } catch (e) {
+        debugPrint('User-scoped teardown after account deletion: $e');
+      }
       try {
         await FirebaseAuth.instance.signOut();
       } catch (e) {

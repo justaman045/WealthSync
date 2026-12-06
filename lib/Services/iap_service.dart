@@ -20,7 +20,21 @@ class IapService {
   static bool isKnownProduct(String? productId) =>
       productId != null && _productIds.contains(productId);
 
-  final InAppPurchase _iap = InAppPurchase.instance;
+  /// The store handle.
+  ///
+  /// LAZY on purpose. `InAppPurchase.instance` registers the platform
+  /// implementation, and on Android that opens a Play Billing connection
+  /// *inside the platform implementation's constructor*. Touching it while
+  /// constructing this service meant every app launch opened a billing
+  /// connection before `runApp`, and on a device without Play Billing (an
+  /// emulator, a ROM without Google Play, a sideloaded build) the
+  /// connection's rejection was an UNHANDLED asynchronous error — reported
+  /// as a startup crash on every launch.
+  ///
+  /// The store is only reachable from [init] and the purchase calls, so the
+  /// handle is created on first use — and every one of those paths awaits
+  /// and handles the failure.
+  late final InAppPurchase _iap = InAppPurchase.instance;
   StreamSubscription<List<PurchaseDetails>>? _purchaseSub;
   Timer? _watchdog;
 
@@ -28,10 +42,25 @@ class IapService {
   final RxBool isAvailable = false.obs;
   final RxBool isLoading = false.obs;
 
+  /// Whether the store can be reached at all.
+  ///
+  /// Fails CLOSED: a store that cannot be reached is reported as
+  /// unavailable, never as "available but empty" — an empty product list
+  /// with `isAvailable == true` would let the paywall render a subscribe
+  /// button that can only fail.
   Future<void> init() async {
     // Never let a stale value from a previous session lock the buy button.
     isLoading.value = false;
-    isAvailable.value = await _iap.isAvailable();
+    try {
+      isAvailable.value = await _iap.isAvailable();
+    } catch (e) {
+      // A device without Play Billing / StoreKit, an emulator, a build
+      // without the store plugin: the store is simply unavailable. This must
+      // not take the app down — [init] runs during startup.
+      debugPrint('[IapService] store unavailable: $e');
+      isAvailable.value = false;
+      return;
+    }
     if (!isAvailable.value) return;
 
     _purchaseSub = _iap.purchaseStream.listen(
@@ -39,7 +68,12 @@ class IapService {
       onError: (e) => ErrorHandler.showError('Purchase stream error: $e'),
     );
 
-    await _loadProducts();
+    try {
+      await _loadProducts();
+    } catch (e) {
+      debugPrint('[IapService] product query failed: $e');
+      isAvailable.value = false;
+    }
   }
 
   Future<void> _loadProducts() async {

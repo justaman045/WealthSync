@@ -30,6 +30,15 @@ updates:
   #
   # Do NOT ignore their *direct* equivalents: if any of these ever becomes a
   # first-party dependency of the app, delete the matching ignore entry.
+  #
+  # `tar` is the one advisory that IS resolvable, so it is fixed instead of
+  # ignored: firebase-tools pins tar@^7.5.21 while every patched advisory needs
+  # the 8.x line, so `tool/rules_tests/package.json` overrides tar to ^8.1.3.
+  # tar 8 is a rewritten API (promises/web streams instead of callbacks and
+  # Node streams), and the tree has exactly two consumers of it:
+  # firebase-tools' App Hosting deploy path (never reached — this repo has no
+  # App Hosting and runs on the Spark plan) and node-gyp, which only runs for
+  # the optional `re2` native build. The emulator harness is green on tar 8.
   - package-ecosystem: npm
     directory: /tool/rules_tests
     schedule:

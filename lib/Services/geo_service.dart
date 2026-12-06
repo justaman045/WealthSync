@@ -1058,6 +1058,42 @@ class GeoService {
         zoneName: 'Standard',
         zoneDescription: 'Location not detected — national median income used',
       );
+
+  /// Test seam: resolves a place to the income baseline the app would use.
+  ///
+  /// Exercises the whole resolution chain — the sub-locality keyword table,
+  /// the city table, the district table, the state table and the national
+  /// median fallback — plus the zone naming, without a device, a GPS fix or
+  /// a geocoding plugin.
+  ///
+  /// The lookup is a *salary baseline*: it sizes the wealth recommendations
+  /// when the user has no transaction history, so a wrong row silently
+  /// changes the advice a new user is given.
+  @visibleForTesting
+  static GeoResult resolveForTest({
+    required String city,
+    String subLocality = '',
+    String district = '',
+    String state = '',
+  }) {
+    final income = _lookupIncome(city, subLocality, district, state);
+    return GeoResult(
+      city: city.trim().isNotEmpty ? city.trim() : district.trim(),
+      subLocality: subLocality,
+      state: state,
+      baselineMonthlyIncome: income,
+      zoneName: _zoneName(income),
+      zoneDescription: _zoneDescription(income),
+    );
+  }
+
+  /// The national median used when nothing matches.
+  @visibleForTesting
+  static int get nationalMedianForTest => _nationalMedian;
+
+  /// The cache lifetime, in hours.
+  @visibleForTesting
+  static int get cacheTtlHoursForTest => _cacheTtlHours;
 }
 
 class GeoResult {

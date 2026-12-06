@@ -278,11 +278,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
                                     final result =
                                         await UpdateChecker.checkForUpdateManual();
                                     if (!mounted) return;
-                                    final message = result == null
-                                        ? "Couldn't check for updates. Try again."
-                                        : (result
-                                            ? "Update available!"
-                                            : "You're up to date!");
+                                    // The web build has no APK to install: it
+                                    // is served from GitHub Pages and updates
+                                    // when the page is reloaded. Saying
+                                    // "You're up to date!" there would be a
+                                    // lie about a deployment the user cannot
+                                    // see.
+                                    final message = !UpdateChecker
+                                            .supportsInAppUpdate
+                                        ? "You're using the web app — it "
+                                            "updates automatically. Reload the "
+                                            "page to get the latest version."
+                                        : result == null
+                                            ? "Couldn't check for updates. Try again."
+                                            : (result
+                                                ? "Update available!"
+                                                : "You're up to date!");
                                     // ignore: use_build_context_synchronously — guarded by mounted above
                                     ScaffoldMessenger.of(context).showSnackBar(
                                       SnackBar(

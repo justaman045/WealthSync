@@ -26,6 +26,11 @@ class GoalsScreen extends StatefulWidget {
 class _GoalsScreenState extends State<GoalsScreen> {
   late final GoalsController ctrl;
   late final EmergencyFundService _efService;
+
+  /// Watches the emergency-fund offer. Held in a field so it can be disposed:
+  /// an orphaned worker keeps this screen's closure alive for the rest of the
+  /// process and still fires the offer check after the screen is gone.
+  Worker? _offeredWorker;
   bool _offeredHandled = false;
 
   @override
@@ -44,9 +49,8 @@ class _GoalsScreenState extends State<GoalsScreen> {
       if (!mounted) return;
       _checkOffered();
     });
-    ever(_efService.offered, (_) => _checkOffered());
+    _offeredWorker = ever(_efService.offered, (_) => _checkOffered());
   }
-
   void _checkOffered() {
     if (!_efService.offered.value || _offeredHandled) return;
     // Double-check: if the goal already exists (e.g. created on another screen
@@ -98,6 +102,7 @@ class _GoalsScreenState extends State<GoalsScreen> {
 
   @override
   void dispose() {
+    _offeredWorker?.dispose();
     super.dispose();
   }
 

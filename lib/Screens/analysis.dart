@@ -19,6 +19,9 @@ import 'package:money_control/Utils/income_mode_label.dart';
 import 'package:money_control/l10n/app_localizations.dart';
 
 import 'package:money_control/Components/adaptive_scaffold.dart';
+import 'package:money_control/Components/analytics/ai_insights_top_cards.dart';
+import 'package:money_control/Components/analytics/ai_other_items_card.dart';
+import 'package:money_control/Components/analytics/insight_card.dart';
 import 'package:money_control/Components/bills_sheet.dart';
 import 'package:money_control/Components/feature_gate.dart';
 import 'package:money_control/Components/income_mode_sheet.dart';
@@ -28,7 +31,6 @@ import 'package:money_control/Controllers/recurring_payment_controller.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
 import 'package:money_control/Models/recurring_payment_model.dart';
 import 'package:money_control/Screens/cateogary_history.dart';
-import 'package:money_control/Screens/other_items_screen.dart';
 import 'package:money_control/Services/performance_controller.dart';
 import 'package:money_control/Services/income_settings.dart';
 import 'package:money_control/Services/savings_settings.dart';
@@ -77,6 +79,8 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
   Worker? _transactionsWorker;
   Worker? _loadingWorker;
   Worker? _incomeWorker;
+  Worker? _manualIncomeWorker;
+  Worker? _savingsWorker;
   Timer? _recomputeTimer;
   Timer? _dayRolloverTimer;
   bool _recomputing = false;
@@ -105,6 +109,8 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
     _transactionsWorker?.dispose();
     _loadingWorker?.dispose();
     _incomeWorker?.dispose();
+    _manualIncomeWorker?.dispose();
+    _savingsWorker?.dispose();
     _isBottomBarVisible.dispose();
     super.dispose();
   }
@@ -133,10 +139,16 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
       );
     }
     // Income and savings settings change the daily limit and forecast; watch
-    // them so the cards stay in sync without a manual refresh.
+    // them so the cards stay in sync without a manual refresh. Every worker is
+    // held in a field: an orphaned `ever` keeps this screen's closure alive
+    // for the rest of the process and still fires the recompute after the
+    // screen is gone.
     _incomeWorker = ever(IncomeSettings.mode, (_) => _scheduleRecompute());
-    ever(IncomeSettings.manualMonthly, (_) => _scheduleRecompute());
-    ever(SavingsSettings.percent, (_) => _scheduleRecompute());
+    _manualIncomeWorker = ever(
+      IncomeSettings.manualMonthly,
+      (_) => _scheduleRecompute(),
+    );
+    _savingsWorker = ever(SavingsSettings.percent, (_) => _scheduleRecompute());
   }
 
   void _scheduleRecompute() {
@@ -222,9 +234,16 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
       final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
       final daysPassed = now.day;
 
-      final allTx = txController.transactions
-          .where((tx) => tx.senderId == user.uid)
-          .toList();
+      // The FULL list (expenses AND income) is required here. Income rows are
+      // stored with senderId == '' and recipientId == uid, so filtering to
+      // "sent by me" silently dropped every salary credit — and
+      // computeExpectedIncome inside buildMonthInsights can only see income
+      // rows that are actually in the list. The model filters spend rows by
+      // uid itself (see insights_math.dart), so nothing is double counted.
+      final allTx = txController.transactions.toList();
+      // Spend rows are the ones the user sent; income rows are paid TO them.
+      final hasSpend =
+          allTx.any((tx) => tx.senderId == user.uid);
 
       // Build the single source of truth for every number on this screen.
       // buildMonthInsights owns all category aggregation, role classification,
@@ -260,11 +279,14 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
 
       // A user with no transactions yet but a recurring bill still has
       // something to see: the bill they just added. Only a completely empty
-      // account gets the empty state.
-      if (allTx.isEmpty && recurringPayments.isEmpty) {
+      // account gets the empty state. "Empty" means no SPEND rows: an account
+      // whose only rows are income has nothing to analyse yet either.
+      if (!hasSpend && recurringPayments.isEmpty) {
         setState(() {
           loading = false;
-          error = l10n.analysisEmpty;
+          _hasData = false;
+          _empty = true;
+          error = null;
         });
         return;
       }
@@ -391,13 +413,19 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
         },
                 child: SafeArea(
           bottom: false,
-          child: loading || insights == null
+          // The empty and error states are checked BEFORE the model: both are
+          // reachable without a model (a brand new account, a signed-out
+          // user), and gating on `insights == null` first left those branches
+          // stuck behind an endless loading skeleton.
+          child: loading
               ? const InsightsSkeleton()
               : _empty
                   ? _buildEmptyState(scheme)
                   : error != null && !_hasData
                       ? _buildErrorState(scheme)
-                      : Obx(() => _buildContent(scheme)),
+                      : insights == null
+                          ? const InsightsSkeleton()
+                          : Obx(() => _buildContent(scheme)),
         ),
       ),
       ),
@@ -456,72 +484,16 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
           child: Column(
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              // Forecast + Daily Limit share a wide Row / narrow column. The
-              // whole block (and its trailing spacing) collapses when BOTH are
-              // hidden; each card hides independently on its own flag via
-              // FeatureVisible, so the surviving card fills the width.
-              FeatureSection(
-                flagKeys: ['ai_monthly_forecast', 'ai_daily_limit'],
-                child: Column(
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    if (isWide)
-                      Row(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Expanded(
-                            child: FeatureVisible(
-                              flagKey: 'ai_monthly_forecast',
-                              child: StaggeredSlideFade(
-                                delay: 0,
-                                child: _buildForecastCard(scheme),
-                              ),
-                            ),
-                          ),
-                          const SizedBox(width: 16),
-                          Expanded(
-                            child: FeatureVisible(
-                              flagKey: 'ai_daily_limit',
-                              child: StaggeredSlideFade(
-                                delay: 100,
-                                child: _buildDailyLimitCard(scheme),
-                              ),
-                            ),
-                          ),
-                        ],
-                      )
-                    else ...[
-                      FeatureVisible(
-                        flagKey: 'ai_monthly_forecast',
-                        child: StaggeredSlideFade(
-                          delay: 0,
-                          child: _buildForecastCard(scheme),
-                        ),
-                      ),
-                      FeatureVisible(
-                        flagKey: 'ai_daily_limit',
-                        child: Padding(
-                          padding: EdgeInsets.only(top: 20.h),
-                          child: StaggeredSlideFade(
-                            delay: 100,
-                            child: _buildDailyLimitCard(scheme),
-                          ),
-                        ),
-                      ),
-                    ],
-                    FeatureVisible(
-                      flagKey: 'ai_other_items',
-                      child: Padding(
-                        padding: EdgeInsets.only(top: 20.h),
-                        child: StaggeredSlideFade(
-                          delay: 150,
-                          child: _buildOtherItemsCard(scheme),
-                        ),
-                      ),
-                    ),
-                    const SizedBox(height: 20),
-                  ],
-                ),
+              // Forecast + Daily Limit share a wide Row / narrow column, and
+              // the "Items Spent" card is its own feature next to them. The
+              // whole block (and its trailing spacing) collapses when BOTH
+              // forecast and daily limit are hidden; each card hides
+              // independently on its own flag, so the surviving card fills the
+              // width. See [AiInsightsTopCards] for the exact gate layout.
+              AiInsightsTopCards(
+                forecastCard: _buildForecastCard(scheme),
+                dailyLimitCard: _buildDailyLimitCard(scheme),
+                otherItemsCard: AiOtherItemsCard(insights: insights!),
               ),
               FeatureVisible(
                 flagKey: 'monthly_heatmap',
@@ -899,9 +871,13 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
   MonthlyBills _billsForSheet(MonthInsights m) {
     final billCats = m.categories.where((c) =>
         c.role == DailyLimitRole.fixed || c.recurringDue > 0).toList();
-    final outstanding = m.categories
-        .where((c) => c.isLiability)
-        .fold<double>(0, (sum, c) => sum + c.recurringDue);
+    // "Outstanding" is the BALANCE OWED (a stock), not the monthly due (a
+    // flow). Summing recurringDue here reported a ₹4,000 minimum as the
+    // outstanding on a ₹42,000 credit-card balance.
+    final recurring = Get.isRegistered<RecurringPaymentController>()
+        ? Get.find<RecurringPaymentController>().payments.toList()
+        : <RecurringPayment>[];
+    final outstanding = liabilityOutstanding(recurring);
     return MonthlyBills(
       categories: billCats.map((c) => MonthlyBill(
         category: c.displayName,
@@ -1090,7 +1066,7 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
       ),
     ];
 
-    return _InsightCard(
+    return InsightCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: children,
@@ -1156,56 +1132,6 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
   // daily-limit card subtracts as "other items". Tapping opens a screen listing
   // each transaction so the number is auditable (and shows the excluded fixed
   // bills alongside it).
-  Widget _buildOtherItemsCard(ColorScheme scheme) {
-    final m = insights!;
-    final l10n = AppLocalizations.of(context)!;
-    final sym = CurrencyController.to.currencySymbol.value;
-    final count = m.currentVariableTxCount;
-    final total = m.variableSpentMtd;
-
-    return GestureDetector(
-      onTap: () => Get.to(() => const OtherItemsScreen()),
-      child: _InsightCard(
-        child: Row(
-          children: [
-            Expanded(
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    l10n.analysisItemsSpent,
-                    style: AppType.labelLarge(
-                      scheme.onSurface.withValues(alpha: 0.95),
-                    ),
-                  ),
-                  SizedBox(height: 4.h),
-                  Text(
-                    count == 0
-                        ? l10n.analysisNoOtherItems
-                        : l10n.analysisItemsSummary(
-                            "$sym${total.toStringAsFixed(0)}",
-                            count,
-                          ),
-                    style: AppType.bodySmall(scheme.onSurface.withValues(alpha: 0.75)),
-                  ),
-                  SizedBox(height: 2.h),
-                  Text(
-                    l10n.analysisSeeOtherItems,
-                    style: AppType.labelSmall(scheme.primary),
-                  ),
-                ],
-              ),
-            ),
-            Icon(
-              Icons.chevron_right,
-              color: scheme.onSurface.withValues(alpha: 0.6),
-            ),
-          ],
-        ),
-      ),
-    );
-  }
-
   Widget _limitTile(String label, String value, Color color) {
     return Column(
       crossAxisAlignment: CrossAxisAlignment.start,
@@ -1236,7 +1162,7 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
     final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
 
     if (m.dailySpending.isEmpty) {
-      return _InsightCard(
+      return InsightCard(
         child: Padding(
           padding: EdgeInsets.all(AppSpace.s20.w),
           child: Center(
@@ -1255,7 +1181,7 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
       (prev, v) => v > prev ? v : prev,
     );
 
-    return _InsightCard(
+    return InsightCard(
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
@@ -1410,7 +1336,7 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
           ),
         );
       },
-      child: _InsightCard(
+      child: InsightCard(
         margin: EdgeInsets.only(bottom: AppSpace.s12.h),
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.start,
@@ -1547,36 +1473,6 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
 // ANIMATION HELPERS
 // ============================================
 
-/// The one surface behind the AI Insight cards.
-///
-/// It used to be three copies of the same `AnimatedContainer` — a surface
-/// gradient between two alphas, a white-at-8% hairline, a black-at-20% shadow —
-/// each gated on lite mode by hand. The gradient and the shadow are what made
-/// this screen heavy under software GL, so the lite-mode branch stays, but the
-/// surface, border and radius come from the tokens.
-class _InsightCard extends StatelessWidget {
-  const _InsightCard({required this.child, this.margin});
-
-  final Widget child;
-  final EdgeInsetsGeometry? margin;
-
-  @override
-  Widget build(BuildContext context) {
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final lite = PerformanceController.to.liteMode.value;
-    return AnimatedContainer(
-      duration: AppMotion.base,
-      margin: margin,
-      padding: EdgeInsets.all(AppSpace.s20.w),
-      decoration: BoxDecoration(
-        color: isDark ? AppColors.darkSurfaceCard : AppColors.lightSurfaceCard,
-        borderRadius: BorderRadius.circular(AppRadius.xl.r),
-        border: Border.all(
-          color: isDark ? AppColors.darkBorder : AppColors.lightBorder,
-        ),
-        boxShadow: lite ? null : AppElevation.raised(isDark: isDark),
-      ),
-      child: child,
-    );
-  }
-}
+/// The one surface behind the AI Insight cards lives in
+/// `Components/analytics/insight_card.dart` as [InsightCard], so the cards
+/// that use it can be extracted into their own widgets and unit-tested.

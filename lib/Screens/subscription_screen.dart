@@ -217,7 +217,8 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                                               // async gap (a defunct-context hazard).
                                               final message = AppLocalizations.of(context)!.freeTrialBeenEnded;
                                               Navigator.of(ctx).pop();
-                                              await SubscriptionController.to.cancelSubscription();
+                                              final cancelled = await SubscriptionController.to.cancelSubscription();
+                                              if (!cancelled) return;
                                               messenger.showSnackBar(
                                                 SnackBar(
                                                   content: Text(message),
@@ -397,8 +398,9 @@ class _SubscriptionScreenState extends State<SubscriptionScreen> {
                                               // End-Trial button above for why).
                                               final message = AppLocalizations.of(context)!.proSubscriptionBeenCancelled;
                                               Navigator.of(context).pop();
-                                              await SubscriptionController.to
+                                              final cancelled = await SubscriptionController.to
                                                   .cancelSubscription();
+                                              if (!cancelled) return;
                                               messenger.showSnackBar(
                                                 SnackBar(
                                                   content: Text(message),

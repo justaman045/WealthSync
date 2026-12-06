@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
+import 'package:money_control/Utils/wealth_math.dart';
 
 class AnalyticsController extends GetxController {
   final RxBool isLoading = true.obs;
@@ -63,12 +64,15 @@ class AnalyticsController extends GetxController {
 
       final allTx = txController.transactions;
 
-      // Filter Current Month
+      // Filter Current Month. A row dated in the future is SCHEDULED — not
+      // spent and not received yet. The Home card and AI Insights both exclude
+      // those rows, so this surface must too or the three never agree.
       final monthlyTx = allTx.where((tx) {
         return tx.date.isAfter(
               startOfMonth.subtract(const Duration(seconds: 1)),
             ) &&
-            tx.date.isBefore(endOfMonth.add(const Duration(seconds: 1)));
+            tx.date.isBefore(endOfMonth.add(const Duration(seconds: 1))) &&
+            tx.date.isBefore(now);
       });
 
       Map<String, double> dailyIncome = {};
@@ -77,12 +81,34 @@ class AnalyticsController extends GetxController {
       for (var tx in monthlyTx) {
         final txDateStr = DateFormat('yyyy-MM-dd').format(tx.date);
 
-        if (tx.recipientId == user.uid) {
+        final isSender = tx.senderId == user.uid;
+        final isRecipient = tx.recipientId == user.uid;
+        // Neither id is this user (a foreign document), or both are (a
+        // self-transfer). A transfer between the user's own accounts is
+        // neither income nor spending.
+        if (isSender == isRecipient) continue;
+
+        if (isRecipient) {
+          // A refund / cashback / transfer is money coming back, not income.
+          if (isNonIncomeCategory(tx.category)) continue;
+          // `netIncome`, not `amount.abs()`: the Tax field holds the TDS
+          // withheld from the credit, so the gross amount is not what landed.
+          // The Analytics screen and the bank balance use the net figure.
           dailyIncome[txDateStr] =
-              (dailyIncome[txDateStr] ?? 0) + tx.amount.abs();
-        } else if (tx.senderId == user.uid) {
+              (dailyIncome[txDateStr] ?? 0) + tx.netIncome;
+        } else if (isSender) {
+          // `netExpense`, not `amount.abs()`: the Tax field holds the tax
+          // charged on the expense, so what LEFT the account is the price
+          // plus that tax. "Expenses So Far" is a reported actual — it has
+          // to reconcile with the bank balance (which moves by `total`), and
+          // with the Home card and the Analytics screen, which both use the
+          // gross figure. `forecastExpense` extrapolates from this number,
+          // so the two must share one basis.
+          //
+          // The BUDGET and daily-limit convention stays net (amount only) —
+          // that is a separate, documented contract in `wealth_math.dart`.
           dailyExpense[txDateStr] =
-              (dailyExpense[txDateStr] ?? 0) + tx.amount.abs();
+              (dailyExpense[txDateStr] ?? 0) + tx.netExpense;
         }
       }
 
@@ -97,11 +123,23 @@ class AnalyticsController extends GetxController {
 
       for (var tx in allTx) {
         final k = tx.date.year * 100 + tx.date.month;
-        if (k == currentKey) continue;
-        if (tx.recipientId == user.uid) {
-          monthlyIncome[k] = (monthlyIncome[k] ?? 0) + tx.amount.abs();
-        } else if (tx.senderId == user.uid) {
-          monthlyExpense[k] = (monthlyExpense[k] ?? 0) + tx.amount.abs();
+        // History is the months BEFORE this one. A future month is scheduled
+        // spending and must not receive the newest (highest) weight — that
+        // inflated the historical baseline.
+        if (k >= currentKey) continue;
+
+        final isSender = tx.senderId == user.uid;
+        final isRecipient = tx.recipientId == user.uid;
+        if (isSender == isRecipient) continue;
+
+        if (isRecipient) {
+          if (isNonIncomeCategory(tx.category)) continue;
+          monthlyIncome[k] = (monthlyIncome[k] ?? 0) + tx.netIncome;
+        } else if (isSender) {
+          // The same gross basis as `dailyExpense` above: the historical
+          // baseline is blended with the current pace, so the two have to be
+          // measured the same way or the forecast jumps at the blend.
+          monthlyExpense[k] = (monthlyExpense[k] ?? 0) + tx.netExpense;
         }
       }
 

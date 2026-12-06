@@ -160,13 +160,11 @@ LiabilityResult recalculateLiability({
           .toDouble()
       : monthlyPayment;
 
-  final principalPaid = principal - remaining;
-
   return LiabilityResult(
     principal: principal,
     outstanding: remaining,
     interestAccrued: interestAccrued,
-    principalPaid: principalPaid.clamp(0, principal),
+    principalPaid: principalAmountPaid(principal, remaining),
     totalPaid: totalPaid,
     monthlyDue: monthlyDue,
     isPaidOff: remaining <= 0,
@@ -207,6 +205,35 @@ List<AmortizationRow> buildAmortizationSchedule({
     if (outstanding == 0) break;
   }
   return schedule;
+}
+
+/// Why a credit-card sheet entry cannot be saved.
+enum CreditCardEntryError {
+  /// The card name is empty.
+  missingName,
+
+  /// The credit limit is zero or negative — without a limit there is no
+  /// available balance to derive and no headroom to compare against.
+  missingLimit,
+
+  /// The outstanding balance is negative.
+  invalidBalance,
+}
+
+/// Validates the raw values typed into the credit-card sheet.
+///
+/// This is the single place that decides what "invalid" means, so the screen
+/// can keep the sheet open and tell the user WHY nothing was saved instead
+/// of closing the sheet as if the card had been created.
+CreditCardEntryError? validateCreditCardInput({
+  required String name,
+  required double limit,
+  required double balance,
+}) {
+  if (name.trim().isEmpty) return CreditCardEntryError.missingName;
+  if (limit <= 0) return CreditCardEntryError.missingLimit;
+  if (balance < 0) return CreditCardEntryError.invalidBalance;
+  return null;
 }
 
 /// Given a credit limit and one of {spent/outstanding, available balance},
@@ -314,6 +341,10 @@ int _monthsBetween(DateTime from, DateTime to) {
 }
 
 /// Principal component paid = principal - remaining (clamped).
+///
+/// The outstanding balance is clamped to `[0, principal]` before this is
+/// called, so the result is the share of the principal that has been repaid:
+/// never negative (nothing was repaid), never more than the principal.
 double principalAmountPaid(double principal, double remaining) {
   final paid = principal - remaining;
   return paid.clamp(0, principal);
@@ -325,7 +356,7 @@ double principalAmountPaid(double principal, double remaining) {
 /// interest rate (e.g. 7 for 7%), [years] is the projection horizon.
 /// Compounds annually like a bank FD.
 ///
-/// Returns the projected future value and the interest earned.
+/// Returns the projected future value.
 double compoundInterestProjection({
   required double principal,
   required double annualRatePercent,
@@ -335,20 +366,6 @@ double compoundInterestProjection({
   final r = annualRatePercent / 100.0;
   final future = principal * math.pow(1 + r, years);
   return future.clamp(0, double.infinity).toDouble();
-}
-
-/// Interest earned on an asset over [years] at [annualRatePercent].
-double compoundInterestEarned({
-  required double principal,
-  required double annualRatePercent,
-  required int years,
-}) {
-  final future = compoundInterestProjection(
-    principal: principal,
-    annualRatePercent: annualRatePercent,
-    years: years,
-  );
-  return (future - principal).clamp(0, double.infinity).toDouble();
 }
 
 /// Monthly interest on a credit card outstanding balance at [aprPercent]

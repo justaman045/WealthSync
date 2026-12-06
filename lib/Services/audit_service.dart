@@ -162,10 +162,16 @@ class AuditService {
       double? debit;
       double? credit;
       if (tx.senderId == uid) {
-        debit = tx.amount.abs() + tx.tax;
+        // `netExpense`: what left the account, with the tax charged on the
+        // purchase included — the same movement the bank balance records.
+        debit = tx.netExpense;
         balance -= debit;
       } else if (tx.recipientId == uid) {
-        credit = tx.amount.abs();
+        // The credit is what LANDED: the Tax field holds the TDS withheld
+        // from the income, so the gross amount would leave the ledger's
+        // running balance above the app's own bank balance by exactly the
+        // tax withheld on the income rows.
+        credit = tx.netIncome;
         balance += credit;
       }
       entries.add(LedgerEntry(

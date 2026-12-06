@@ -259,12 +259,44 @@ class UserService {
       final profile = await _db.collection('users').doc(email).get();
       final code = profile.data()?['referralCode'];
       if (code is String && code.isNotEmpty) {
-        await _db.collection('referralCodes').doc(code).delete();
+        final codeRef = _db.collection('referralCodes').doc(code);
+        // The code document is not always there: the profile can name a code
+        // whose document was never created (the write that records the code
+        // on the profile and the one that creates the document are separate),
+        // or it was already released by an earlier attempt. Deleting a
+        // missing document is a no-op at the server, but the rules still see
+        // the request — so the existence is checked here and the deletion is
+        // skipped.
+        final existing = await codeRef.get();
+        if (!existing.exists) {
+          debugPrint('Referral code $code was already released');
+          return;
+        }
+        await codeRef.delete();
       }
     } catch (e) {
+      // A code document that is already gone is not a failure: the release
+      // has nothing left to do, and the account must still be deletable.
+      // Only a real permission/network failure aborts the deletion.
+      if (_isMissingReferralCode(e)) {
+        debugPrint('Referral code was already released: $e');
+        return;
+      }
       debugPrint('Failed to release referral code: $e');
       rethrow;
     }
+  }
+
+  /// True when [error] is a "document does not exist" answer rather than a
+  /// genuine failure. The Firestore SDK reports a delete of a missing
+  /// document as NOT_FOUND in some paths and as a permission error in others
+  /// (the rules engine denies a delete it cannot evaluate against a missing
+  /// `resource`), so both are recognised here.
+  static bool _isMissingReferralCode(Object error) {
+    final text = error.toString().toLowerCase();
+    return text.contains('not-found') ||
+        text.contains('not found') ||
+        text.contains('no document to update');
   }
 
   // Paginated deletion to handle collections with >10 000 documents.

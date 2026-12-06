@@ -69,7 +69,7 @@ void main() {
           double.tryParse(w.controller?.text.replaceAll(',', '') ?? '') ==
               800,
     );
-    await tester.enterText(amountField, '950');
+    await enterTextInField(tester, amountField, '950');
     await pumpReal(tester);
 
     FocusManager.instance.primaryFocus?.unfocus();

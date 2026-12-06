@@ -6,6 +6,16 @@ class AndroidFlutterLocalNotificationsPlugin {
   Future<bool?> requestNotificationsPermission() async => false;
 }
 
+class IOSFlutterLocalNotificationsPlugin {
+  Future<bool?> requestPermissions({
+    bool alert = true,
+    bool badge = true,
+    bool sound = true,
+    bool critical = false,
+    bool provisional = false,
+  }) async => false;
+}
+
 class FlutterLocalNotificationsPlugin {
   Future<void> initialize(
     covariant InitializationSettings settings, {
@@ -35,7 +45,8 @@ class AndroidNotificationDetails {
 
 class InitializationSettings {
   final AndroidInitializationSettings? android;
-  const InitializationSettings({this.android});
+  final DarwinInitializationSettings? iOS;
+  const InitializationSettings({this.android, this.iOS});
 }
 
 class AndroidInitializationSettings {
@@ -43,9 +54,36 @@ class AndroidInitializationSettings {
   const AndroidInitializationSettings(this.defaultIcon);
 }
 
+/// The web build never talks to APNs, but the settings object must exist so
+/// the shared notification code compiles unchanged.
+class DarwinInitializationSettings {
+  final bool requestAlertPermission;
+  final bool requestBadgePermission;
+  final bool requestSoundPermission;
+  const DarwinInitializationSettings({
+    this.requestAlertPermission = true,
+    this.requestBadgePermission = true,
+    this.requestSoundPermission = true,
+  });
+}
+
 class NotificationDetails {
   final AndroidNotificationDetails? android;
-  NotificationDetails({this.android});
+  final DarwinNotificationDetails? iOS;
+  NotificationDetails({this.android, this.iOS});
+}
+
+/// The web build never talks to APNs, but the details object must exist so the
+/// shared notification code compiles unchanged.
+class DarwinNotificationDetails {
+  final bool? presentAlert;
+  final bool? presentBadge;
+  final bool? presentSound;
+  const DarwinNotificationDetails({
+    this.presentAlert,
+    this.presentBadge,
+    this.presentSound,
+  });
 }
 
 class NotificationResponse {
