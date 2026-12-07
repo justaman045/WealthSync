@@ -1,4 +1,5 @@
 import 'package:money_control/Models/transaction.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 
 /// One category row of the tax-summary PDF.
 class TaxCategorySummary {
@@ -118,8 +119,19 @@ TaxSummary computeTaxSummary(
   var totalIncome = 0.0;
 
   for (final tx in filtered) {
-    final isExpense = tx.senderId == uid;
-    final isIncome = tx.recipientId == uid;
+    final role = resolveTransactionRole(tx, uid);
+    // A self-transfer is neither income nor spending: the money moved
+    // between the user's own accounts, so nothing was earned and nothing
+    // was spent. Counting it as BOTH (the two independent `if`s this
+    // replaced) inflated the tax report's income and spend at the same
+    // time. `resolveTransactionRole` is the one resolver — the Home card
+    // and the Forecast screen already applied this rule.
+    if (role == TransactionRole.none ||
+        role == TransactionRole.selfTransfer) {
+      continue;
+    }
+    final isExpense = role == TransactionRole.expense;
+    final isIncome = role == TransactionRole.income;
     final month =
         '${tx.date.year}-${tx.date.month.toString().padLeft(2, '0')}';
 

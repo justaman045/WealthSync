@@ -34,6 +34,7 @@ import 'package:money_control/Screens/cateogary_history.dart';
 import 'package:money_control/Services/performance_controller.dart';
 import 'package:money_control/Services/income_settings.dart';
 import 'package:money_control/Services/savings_settings.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 
 class AIInsightsScreen extends StatefulWidget {
@@ -242,8 +243,10 @@ class _AIInsightsScreenState extends State<AIInsightsScreen>
       // uid itself (see insights_math.dart), so nothing is double counted.
       final allTx = txController.transactions.toList();
       // Spend rows are the ones the user sent; income rows are paid TO them.
+      // `isExpenseForUser` is the one resolver: a self-transfer is not
+      // spending, so it must not suppress the empty state.
       final hasSpend =
-          allTx.any((tx) => tx.senderId == user.uid);
+          allTx.any((tx) => isExpenseForUser(tx, user.uid));
 
       // Build the single source of truth for every number on this screen.
       // buildMonthInsights owns all category aggregation, role classification,

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 
 class AnalyticsController extends GetxController {
@@ -81,14 +82,17 @@ class AnalyticsController extends GetxController {
       for (var tx in monthlyTx) {
         final txDateStr = DateFormat('yyyy-MM-dd').format(tx.date);
 
-        final isSender = tx.senderId == user.uid;
-        final isRecipient = tx.recipientId == user.uid;
+        final role = resolveTransactionRole(tx, user.uid);
         // Neither id is this user (a foreign document), or both are (a
         // self-transfer). A transfer between the user's own accounts is
-        // neither income nor spending.
-        if (isSender == isRecipient) continue;
+        // neither income nor spending. `resolveTransactionRole` is the one
+        // resolver — the Analytics screen and the tax summary use it too.
+        if (role == TransactionRole.none ||
+            role == TransactionRole.selfTransfer) {
+          continue;
+        }
 
-        if (isRecipient) {
+        if (role == TransactionRole.income) {
           // A refund / cashback / transfer is money coming back, not income.
           if (isNonIncomeCategory(tx.category)) continue;
           // `netIncome`, not `amount.abs()`: the Tax field holds the TDS
@@ -96,7 +100,7 @@ class AnalyticsController extends GetxController {
           // The Analytics screen and the bank balance use the net figure.
           dailyIncome[txDateStr] =
               (dailyIncome[txDateStr] ?? 0) + tx.netIncome;
-        } else if (isSender) {
+        } else if (role == TransactionRole.expense) {
           // `netExpense`, not `amount.abs()`: the Tax field holds the tax
           // charged on the expense, so what LEFT the account is the price
           // plus that tax. "Expenses So Far" is a reported actual — it has
@@ -128,14 +132,16 @@ class AnalyticsController extends GetxController {
         // inflated the historical baseline.
         if (k >= currentKey) continue;
 
-        final isSender = tx.senderId == user.uid;
-        final isRecipient = tx.recipientId == user.uid;
-        if (isSender == isRecipient) continue;
+        final role = resolveTransactionRole(tx, user.uid);
+        if (role == TransactionRole.none ||
+            role == TransactionRole.selfTransfer) {
+          continue;
+        }
 
-        if (isRecipient) {
+        if (role == TransactionRole.income) {
           if (isNonIncomeCategory(tx.category)) continue;
           monthlyIncome[k] = (monthlyIncome[k] ?? 0) + tx.netIncome;
-        } else if (isSender) {
+        } else if (role == TransactionRole.expense) {
           // The same gross basis as `dailyExpense` above: the historical
           // baseline is blended with the current pace, so the two have to be
           // measured the same way or the forecast jumps at the blend.

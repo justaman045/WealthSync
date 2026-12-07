@@ -1,4 +1,5 @@
 import 'package:money_control/Models/transaction.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 
 /// Aggregates for the home overview.
 ///
@@ -67,15 +68,20 @@ HomeMonthSummary summarizeHomeMonth(
   var lastSpend = 0.0;
 
   for (final tx in txs) {
-    final isSender = tx.senderId == uid;
-    final isRecipient = tx.recipientId == uid;
     // Neither id is this user (foreign doc), or both are (self-transfer).
-    if (isSender == isRecipient) continue;
+    // `resolveTransactionRole` is the one resolver — the Analytics screen
+    // and the tax summary use it too, so the Home card and those reports
+    // can never disagree about what counts as income.
+    final role = resolveTransactionRole(tx, uid);
+    if (role == TransactionRole.none ||
+        role == TransactionRole.selfTransfer) {
+      continue;
+    }
 
     final date = tx.date;
     // `total` is `amount - tax`, matching WealthService.calculateBankBalance.
     // Spending therefore includes the tax that actually left the account.
-    if (isSender) {
+    if (role == TransactionRole.expense) {
       if (date.isAfter(today)) continue;
       final amount = -tx.total;
       if (!date.isBefore(startThis)) {

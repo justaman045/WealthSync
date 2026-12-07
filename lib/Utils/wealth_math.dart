@@ -1,6 +1,7 @@
 import 'dart:math' as math;
 
 import 'package:intl/intl.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 
 /// Linearly interpolates between the two bracketing entries in [milestones].
 /// [age] is clamped to the table's min/max range.
@@ -389,9 +390,17 @@ String? _categoryOf(dynamic tx) {
 /// refund/transfer (see [isNonIncomeCategory]).
 ///
 /// `recipientId == uid` alone is not enough — the app stores a refund or a
-/// self-transfer with the same shape as a salary credit.
+/// self-transfer with the same shape as a salary credit. A self-transfer (the
+/// user is BOTH sender and recipient) is the user's own money coming back
+/// from their own account: `resolveTransactionRoleByIds` is the one resolver,
+/// so it is excluded here exactly as it is on every income/spend report.
 bool _isIncomeTx(dynamic tx, String uid) {
-  if (tx.recipientId != uid) return false;
+  final role = resolveTransactionRoleByIds(
+    senderId: tx.senderId as Object?,
+    recipientId: tx.recipientId as Object?,
+    uid: uid,
+  );
+  if (role != TransactionRole.income) return false;
   final amount = tx.amount;
   if (amount is! num || amount <= 0) return false;
   return !isNonIncomeCategory(_categoryOf(tx));

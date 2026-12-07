@@ -1,4 +1,5 @@
 import 'package:money_control/Models/transaction.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 
 /// A month's expenses split into the three buckets the AI daily limit cares
@@ -37,6 +38,8 @@ class MonthlyExpenseSplit {
 ///
 /// Expenses carry `senderId == uid` (income carries `recipientId == uid`), so
 /// this also excludes income without inspecting the amount sign.
+/// `isExpenseForUser` is the one resolver: a self-transfer (the user is BOTH
+/// sender and recipient) is not spending, so it is excluded too.
 ///
 /// A row dated in the future is SCHEDULED spending, not money already spent.
 /// The daily limit card excludes those rows, so this must exclude them too —
@@ -48,7 +51,7 @@ bool _isExpenseInMonth(
   DateTime month,
   DateTime now,
 ) =>
-    tx.senderId == uid &&
+    isExpenseForUser(tx, uid) &&
     tx.date.year == month.year &&
     tx.date.month == month.month &&
     tx.date.isBefore(now);

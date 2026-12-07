@@ -4,6 +4,7 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:money_control/Controllers/subscription_controller.dart';
 import 'package:money_control/Models/transaction.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Controllers/currency_controller.dart';
 import 'package:money_control/Platform/openfile_platform.dart';
 import 'package:money_control/Services/feature_flag_service.dart';
@@ -569,8 +570,11 @@ class ExportService {
     final Map<String, double> map = {};
 
     for (var tx in filtered) {
-      // Only expenses for the chart
-      if (tx.senderId == uid) {
+      // Only expenses for the chart. A self-transfer is not spending (the
+      // money moved between the user's own accounts), so the resolver
+      // excludes it — the chart has to agree with the category table printed
+      // next to it, and that table goes through the same resolver.
+      if (resolveTransactionRole(tx, uid ?? '') == TransactionRole.expense) {
         final cat = tx.category ?? "Other";
         // `netExpense`: the chart has to agree with the category table
         // printed next to it.

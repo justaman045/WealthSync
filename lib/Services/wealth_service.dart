@@ -8,6 +8,7 @@ import 'package:money_control/Models/wealth_data.dart';
 import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Models/user_model.dart';
 import 'package:money_control/Services/cache_service.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 
 class WealthTarget {
@@ -58,7 +59,14 @@ class WealthService {
       return WealthPortfolio.fromMap(map);
     }
     try {
-      final doc = await _portfolioRef.get();
+      // Bounded: this read gates the Wealth Builder's FIRST render, so a
+      // slow Firestore (a CI link once took 105 s for a single write) would
+      // leave the screen on its skeleton grid for minutes. The cached copy
+      // above already served the fast path; a timeout falls back to an empty
+      // portfolio, which the screen renders as "nothing saved yet".
+      final doc = await _portfolioRef
+          .get()
+          .timeout(const Duration(seconds: 20));
       final data = doc.data() as Map<String, dynamic>?;
       if (doc.exists && data != null) {
         await LocalCacheService.put(_cacheKey, LocalCacheService.hiveSafe(data), ttl: LocalCacheService.wealth60);
@@ -287,7 +295,10 @@ class WealthService {
     try {
       final buckets = <int, double>{};
       for (final tx in transactions) {
-        if (tx.recipientId != owner) continue;
+        // `isIncomeForUser` is the one resolver: a self-transfer (the user is
+        // BOTH sender and recipient) is the user's own money coming back from
+        // their own account, so it is not income.
+        if (!isIncomeForUser(tx, owner)) continue;
         if (tx.amount <= 0) continue;
         if (isNonIncomeCategory(tx.category)) continue;
         if (tx.date.isBefore(floor) || !tx.date.isBefore(ceiling)) continue;
@@ -358,7 +369,13 @@ class WealthService {
       for (var tx in recentTx) {
         final monthKey = tx.date.year * 100 + tx.date.month;
 
-        if (tx.recipientId == user.uid) {
+        // `resolveTransactionRole` is the one resolver. The old
+        // `if (recipientId == uid) … else if (senderId == uid)` chain put a
+        // SELF-TRANSFER (the user is both sender and recipient) in the income
+        // branch, so money that merely moved between the user's own accounts
+        // was counted as earnings — which inflated the savings rate.
+        final role = resolveTransactionRole(tx, user.uid);
+        if (role == TransactionRole.income) {
           // Refunds/transfers arrive shaped like income but are the user's own
           // money coming back; counting them inflates the savings rate.
           if (isNonIncomeCategory(tx.category)) continue;
@@ -366,7 +383,7 @@ class WealthService {
           // savings rate has to be computed on what actually arrived.
           totalIncome += tx.netIncome;
           incomeMonths.add(monthKey);
-        } else if (tx.senderId == user.uid) {
+        } else if (role == TransactionRole.expense) {
           // `netExpense`: the tax charged on a purchase left the account too.
           // Leaving it out overstated "saved" by exactly the tax paid.
           totalExpense += tx.netExpense;
@@ -555,7 +572,10 @@ class WealthService {
       // Filter transactions in memory
       double totalExpense = 0;
       for (var tx in transactions) {
-        if (tx.senderId == user.uid && tx.date.isAfter(threeMonthsAgo)) {
+        // `isExpenseForUser` is the one resolver: a self-transfer is not
+        // spending, so it cannot be the baseline of a savings target.
+        if (isExpenseForUser(tx, user.uid) &&
+            tx.date.isAfter(threeMonthsAgo)) {
           // `netExpense`: the baseline this feeds is "what you spend", and
           // the tax charged on a purchase is part of what left the account.
           totalExpense += tx.netExpense;

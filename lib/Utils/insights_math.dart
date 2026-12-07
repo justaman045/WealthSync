@@ -19,6 +19,7 @@ import 'package:money_control/Models/cateogary.dart';
 import 'package:money_control/Models/recurring_payment_model.dart';
 import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Utils/bills_math.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 
 /// Lowercased, trimmed aggregation key. Transactions store whatever casing the
@@ -339,7 +340,13 @@ MonthInsights buildMonthInsights({
     // receives the FULL transaction list (income included) so that
     // computeExpectedIncome can see salary credits; without this guard an
     // income row would be added to category spend via amount.abs().
-    if (tx.senderId != uid) continue;
+    //
+    // `isExpenseForUser` is the one resolver: a self-transfer (the user is
+    // BOTH sender and recipient) is not spending, so it cannot consume a
+    // budget or the daily limit. Note the AMOUNT basis here stays the raw
+    // `amount` — the budget measures what the transaction was for, not what
+    // landed net (see AGENTS.md, "Money semantics").
+    if (!isExpenseForUser(tx, uid)) continue;
     final d = tx.date;
     if (d.isBefore(historyFloor)) continue;
 

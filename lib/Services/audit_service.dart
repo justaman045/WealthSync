@@ -2,6 +2,7 @@ import 'package:csv/csv.dart';
 import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Models/recurring_payment_model.dart';
 import 'package:money_control/Models/audit_models.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 
 class AuditService {
   /// Detect duplicate transactions by merchant + date + amount.
@@ -40,14 +41,23 @@ class AuditService {
     var counter = 0;
     final now = DateTime.now();
     for (final tx in transactions) {
-      if (tx.senderId == uid && tx.amount > 0) {
+      // A self-transfer (the user is BOTH sender and recipient) has no single
+      // correct sign: the same row can legitimately be stored as an outflow
+      // from one account or an inflow into another. The old
+      // `senderId == uid` / `recipientId == uid` chain flagged it as "income
+      // with the wrong sign" and offered to "fix" it into a positive income —
+      // which then read as a self-transfer with the wrong sign again, an
+      // infinite fix loop. `resolveTransactionRole` is the one resolver.
+      final role = resolveTransactionRole(tx, uid);
+      if (role == TransactionRole.selfTransfer) continue;
+      if (role == TransactionRole.expense && tx.amount > 0) {
         errors.add(SignError(
           id: 'sign_${now.millisecondsSinceEpoch}_${counter++}',
           transaction: tx,
           expected: 'negative (expense)',
           actual: 'positive (income)',
         ));
-      } else if (tx.recipientId == uid && tx.amount < 0) {
+      } else if (role == TransactionRole.income && tx.amount < 0) {
         errors.add(SignError(
           id: 'sign_${now.millisecondsSinceEpoch}_${counter++}',
           transaction: tx,

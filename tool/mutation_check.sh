@@ -255,6 +255,72 @@ mutate "an asset entry with an invalid amount is accepted" \
   "  if (false) {" \
   "test/asset_entry_validation_test.dart"
 
+# ── The one transaction-role resolver ───────────────────────────────────────
+# "A self-transfer is neither income nor spending" had been implemented in the
+# Home card and the Forecast screen but NOT in the Analytics screen or the tax
+# summary, which used two independent `if`s and counted such a row as income
+# AND as spending at the same time. These checks keep the one resolver and its
+# wiring honest.
+mutate "a self-transfer is classified as an expense" \
+  "lib/Utils/transaction_role.dart" \
+  "  if (isSender && isRecipient) return TransactionRole.selfTransfer;" \
+  "  if (isSender && isRecipient) return TransactionRole.expense;" \
+  "test/export_service_test.dart"
+
+mutate "the tax summary counts a self-transfer as income and spend" \
+  "lib/Utils/tax_summary.dart" \
+  "    if (role == TransactionRole.none ||
+        role == TransactionRole.selfTransfer) {
+      continue;
+    }
+    final isExpense = role == TransactionRole.expense;
+    final isIncome = role == TransactionRole.income;" \
+  "    if (role == TransactionRole.none) {
+      continue;
+    }
+    final isExpense = role == TransactionRole.expense ||
+        role == TransactionRole.selfTransfer;
+    final isIncome = role == TransactionRole.income ||
+        role == TransactionRole.selfTransfer;" \
+  "test/export_service_test.dart"
+
+mutate "a self-transfer is classified as income" \
+  "lib/Utils/transaction_role.dart" \
+  "  if (isSender && isRecipient) return TransactionRole.selfTransfer;" \
+  "  if (isSender && isRecipient) return TransactionRole.income;" \
+  "test/transaction_role_test.dart"
+
+mutate "the Audit screen audits a self-transfer's amount" \
+  "lib/Services/audit_service.dart" \
+  "      if (role == TransactionRole.selfTransfer) continue;" \
+  "      if (false) continue;" \
+  "test/transaction_role_test.dart"
+
+mutate "the daily-limit split counts a self-transfer as spending" \
+  "lib/Utils/spending_filter.dart" \
+  "    isExpenseForUser(tx, uid) &&" \
+  "    tx.senderId == uid &&" \
+  "test/transaction_role_test.dart"
+
+mutate "the expected-income planner counts a self-transfer as income" \
+  "lib/Utils/wealth_math.dart" \
+  "  if (role != TransactionRole.income) return false;" \
+  "  if (role == TransactionRole.none) return false;" \
+  "test/transaction_role_test.dart"
+
+# ── The Analytics screen's filtered cache ───────────────────────────────────
+# The screen cached the filtered transaction list and only dropped the cache
+# when a FILTER changed — never when the transaction list itself changed. The
+# totals therefore froze at the values from the screen's first build, which is
+# exactly what the E2E suite saw (income showed a new credit, expenses stayed
+# at zero, so the expense breakdown chart never rendered).
+mutate "the Analytics screen keeps a stale filtered cache" \
+  "lib/Screens/analytics.dart" \
+  "      _filteredCache = null;
+      if (mounted) setState(() {});" \
+  "      if (mounted) setState(() {});" \
+  "test/analytics_filter_cache_test.dart"
+
 echo
 echo "mutation checks: $PASS proved, $FAIL vacuous"
 [ "$FAIL" -eq 0 ]

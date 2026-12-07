@@ -23,6 +23,7 @@ import 'package:money_control/Services/widget_service.dart';
 import 'package:money_control/Services/notification_service.dart';
 import 'package:money_control/Services/local_backup_service.dart';
 import 'package:money_control/Services/budget_service.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 import 'package:money_control/Platform/permission_platform.dart';
 import 'package:money_control/Utils/version_utils.dart';
@@ -362,8 +363,18 @@ Future<void> _checkDailyInsights(SharedPreferences prefs) async {
     for (final doc in snapshot.docs) {
       final data = doc.data();
       final amount = (data['amount'] ?? 0).toDouble().abs();
-      if (data['senderId'] == uid) spent += amount;
-      if (data['recipientId'] == uid) received += amount;
+      // A self-transfer is neither income nor spending: the money moved
+      // between the user's own accounts, so counting it as BOTH inflated the
+      // notification's "Spent" and "Received" figures at the same time.
+      // `resolveTransactionRoleByIds` is the one resolver — the worker reads
+      // raw Firestore maps, so it uses the id-only entry point.
+      final role = resolveTransactionRoleByIds(
+        senderId: data['senderId'],
+        recipientId: data['recipientId'],
+        uid: uid,
+      );
+      if (role == TransactionRole.expense) spent += amount;
+      if (role == TransactionRole.income) received += amount;
     }
 
     final symbol = prefs.getString('currency_symbol') ?? '\u20B9';

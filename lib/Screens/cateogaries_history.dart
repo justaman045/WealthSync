@@ -15,6 +15,7 @@ import 'package:money_control/Components/empty_state.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
 import 'package:money_control/Controllers/budget_controller.dart';
 import 'package:money_control/Utils/responsive.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 
 class CategoriesHistoryScreen extends StatefulWidget {
   const CategoriesHistoryScreen({super.key});
@@ -157,12 +158,12 @@ class _CategoriesHistoryScreenState extends State<CategoriesHistoryScreen> {
                 // 2. Aggregate totals by category
                 final Map<String, double> categoryTotalMap = {};
                 for (var tx in monthlyTx) {
-                  // Logic to determine Income/Expense based on sender/recipient
-                  bool isIncome = false;
-                  bool isExpense = false;
-
-                  if (tx.recipientId == user.uid) isIncome = true;
-                  if (tx.senderId == user.uid) isExpense = true;
+                  // Logic to determine Income/Expense based on sender/recipient.
+                  // `isIncomeForUser` / `isExpenseForUser` are the one
+                  // resolver: a self-transfer (the user is both sender and
+                  // recipient) is neither, so it must not land in BOTH tabs.
+                  final isIncome = isIncomeForUser(tx, user.uid);
+                  final isExpense = isExpenseForUser(tx, user.uid);
 
                   // Only count expense transactions as negative and income as positive
                   if ((selectedTab == 0 && isIncome) ||

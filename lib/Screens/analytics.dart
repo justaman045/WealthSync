@@ -12,6 +12,7 @@ import 'package:money_control/Components/analytics/analytics_cards.dart';
 import 'package:money_control/Components/glass_container.dart';
 import 'package:money_control/Components/staggered_slide_fade.dart';
 import 'package:money_control/Utils/responsive.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Components/pro_lock_widget.dart';
 import 'package:money_control/Components/adaptive_scaffold.dart';
 import 'package:money_control/Components/feature_gate.dart';
@@ -106,6 +107,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     });
     _loadCalendarEvents();
     _txWorker = ever(_transactionController.transactions, (_) {
+      // The filtered list is cached, and the cache was only invalidated when a
+      // FILTER changed — never when the transaction list itself changed. A
+      // transaction added while this screen was open therefore never appeared
+      // in the totals: the screen kept showing the totals from the moment it
+      // was first built. The cache MUST be dropped with every new snapshot.
+      _filteredCache = null;
       if (mounted) setState(() {});
     });
     _loadingWorker = ever(_transactionController.isLoading, (_) {
@@ -132,15 +139,19 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     // Salary: largest income credit in the displayed month
     double maxCredit = 0;
     int? salaryDay;
-    for (final tx in _transactionController.transactions) {
-      if (tx.recipientId != currentUid) continue;
-      if (tx.date.year != displayMonth.year ||
-          tx.date.month != displayMonth.month) {
-        continue;
-      }
-      if (tx.netIncome > maxCredit) {
-        maxCredit = tx.netIncome;
-        salaryDay = tx.date.day;
+    if (currentUid != null) {
+      for (final tx in _transactionController.transactions) {
+        // `isIncomeForUser` is the one resolver: a self-transfer is not
+        // income, so it must not be read as a salary credit.
+        if (!isIncomeForUser(tx, currentUid)) continue;
+        if (tx.date.year != displayMonth.year ||
+            tx.date.month != displayMonth.month) {
+          continue;
+        }
+        if (tx.netIncome > maxCredit) {
+          maxCredit = tx.netIncome;
+          salaryDay = tx.date.day;
+        }
       }
     }
     if (salaryDay != null && maxCredit > 0) {
@@ -306,8 +317,15 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       // the TDS withheld from an income and the tax charged on an expense, so
       // the gross amount is not what moved. The Home card, the Wealth tab and
       // the bank balance all use the net figures.
-      if (tx.recipientId == uid) i += tx.netIncome;
-      if (tx.senderId == uid) e += tx.netExpense;
+      //
+      // A self-transfer is neither income nor spending (the money moved
+      // between the user's own accounts). The two independent `if`s this
+      // replaced counted it as BOTH. `resolveTransactionRole` is the one
+      // resolver — the Home card and the Forecast screen already applied
+      // this rule, so the Analytics screen now agrees with them.
+      final role = resolveTransactionRole(tx, uid);
+      if (role == TransactionRole.income) i += tx.netIncome;
+      if (role == TransactionRole.expense) e += tx.netExpense;
     }
     return (i, e);
   }
@@ -328,8 +346,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     double i = 0, e = 0;
     for (var tx in filtered) {
-      if (tx.recipientId == uid) i += tx.netIncome;
-      if (tx.senderId == uid) e += tx.netExpense;
+      final role = resolveTransactionRole(tx, uid);
+      if (role == TransactionRole.income) i += tx.netIncome;
+      if (role == TransactionRole.expense) e += tx.netExpense;
     }
     return (i, e);
   }
@@ -346,8 +365,9 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     double i = 0, e = 0;
     for (var tx in filtered) {
-      if (tx.recipientId == uid) i += tx.netIncome;
-      if (tx.senderId == uid) e += tx.netExpense;
+      final role = resolveTransactionRole(tx, uid);
+      if (role == TransactionRole.income) i += tx.netIncome;
+      if (role == TransactionRole.expense) e += tx.netExpense;
     }
     return (i, e);
   }
@@ -356,14 +376,18 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
   double get totalIncome {
     return _filtered.fold(0, (prev, tx) {
-      if (tx.recipientId == uid) return prev + tx.netIncome;
+      if (resolveTransactionRole(tx, uid) == TransactionRole.income) {
+        return prev + tx.netIncome;
+      }
       return prev;
     });
   }
 
   double get totalExpense {
     return _filtered.fold(0, (prev, tx) {
-      if (tx.senderId == uid) return prev + tx.netExpense;
+      if (resolveTransactionRole(tx, uid) == TransactionRole.expense) {
+        return prev + tx.netExpense;
+      }
       return prev;
     });
   }
@@ -373,7 +397,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
   // Spending by category
   Map<String, double> get spendingByCategory {
     final Map<String, double> map = {};
-    for (var tx in _filtered.where((t) => t.senderId == uid)) {
+    // A self-transfer is not spending: the money moved between the user's own
+    // accounts. The filter used to be `senderId == uid` alone, which counted
+    // it. `resolveTransactionRole` is the one resolver.
+    for (var tx in _filtered.where(
+      (t) => resolveTransactionRole(t, uid) == TransactionRole.expense,
+    )) {
       map[tx.category ?? _otherBucketKey] =
           (map[tx.category ?? _otherBucketKey] ?? 0) + tx.netExpense;
     }
@@ -410,8 +439,12 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
             _MonthPoint(label: "${_monthAbbr(tx.date.month)} ${tx.date.year}"),
       );
 
-      if (tx.recipientId == uid) map[key]!.income += tx.netIncome;
-      if (tx.senderId == uid) map[key]!.expense += tx.netExpense;
+      if (resolveTransactionRole(tx, uid) == TransactionRole.income) {
+        map[key]!.income += tx.netIncome;
+      }
+      if (resolveTransactionRole(tx, uid) == TransactionRole.expense) {
+        map[key]!.expense += tx.netExpense;
+      }
     }
 
     final keys = map.keys.toList()..sort((a, b) => a.compareTo(b));
@@ -1642,7 +1675,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     // Build daily spend map for the displayed month
     final Map<int, double> daySpend = {};
     for (final tx in _transactionController.transactions) {
-      if (tx.senderId != uid) continue;
+      if (!isExpenseForUser(tx, uid)) continue;
       if (tx.date.year != displayMonth.year ||
           tx.date.month != displayMonth.month) {
         continue;
@@ -1887,7 +1920,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
 
     final Map<String, ({int count, double total})> merchants = {};
     for (final tx in _filtered) {
-      if (tx.senderId != uid) continue;
+      if (!isExpenseForUser(tx, uid)) continue;
       final name = tx.recipientName.isEmpty
           ? AppLocalizations.of(context)!.analyticsUnknownMerchant
           : tx.recipientName;
@@ -1992,7 +2025,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       caseSensitive: false,
     );
     final candidateCredits = _all.where((tx) {
-      if (tx.recipientId != uid) return false;
+      if (!isIncomeForUser(tx, uid)) return false;
       return !nonSalaryPattern.hasMatch(tx.recipientName);
     }).toList();
 
@@ -2152,7 +2185,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
     }
 
     // Average spend per transaction
-    final sendTxs = _filtered.where((tx) => tx.senderId == uid).toList();
+    final sendTxs = _filtered.where((tx) => isExpenseForUser(tx, uid)).toList();
     if (sendTxs.isNotEmpty) {
       final avg = expense / sendTxs.length;
       if (avg > 5000) {
@@ -2168,7 +2201,7 @@ class _AnalyticsScreenState extends State<AnalyticsScreen> {
       // Frequent spender: >20 transactions in last 30 days
       final cutoff = DateTime.now().subtract(const Duration(days: 30));
       final recentCount = _all
-          .where((tx) => tx.senderId == uid && tx.date.isAfter(cutoff))
+          .where((tx) => isExpenseForUser(tx, uid) && tx.date.isAfter(cutoff))
           .length;
       if (recentCount > 20) {
         return SpendingPersonality(

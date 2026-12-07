@@ -21,6 +21,7 @@ import 'package:flutter_slidable/flutter_slidable.dart';
 import 'package:money_control/Screens/edit_transaction.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
 import 'package:money_control/Utils/responsive.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Components/adaptive_panel.dart';
 import 'package:money_control/Components/hover_effect.dart';
 
@@ -100,11 +101,15 @@ class _TransactionHistoryScreenState extends State<TransactionHistoryScreen> {
       );
     }
     final txsList = txs.toList();
+    // The Income / Outcome tabs are income/spend reports. `isIncomeForUser` /
+    // `isExpenseForUser` are the one resolver: a self-transfer (the user is
+    // BOTH sender and recipient) is neither, so it must not show up in BOTH
+    // tabs at once.
     final filtered = selectedTab == 0
         ? txsList
         : selectedTab == 1
-        ? txsList.where((tx) => tx.recipientId == user.uid).toList()
-        : txsList.where((tx) => tx.senderId == user.uid).toList();
+        ? txsList.where((tx) => isIncomeForUser(tx, user.uid)).toList()
+        : txsList.where((tx) => isExpenseForUser(tx, user.uid)).toList();
     final grouped = <DateTime, List<TransactionModel>>{};
     for (var tx in filtered) {
       final day = DateTime(tx.date.year, tx.date.month, tx.date.day);

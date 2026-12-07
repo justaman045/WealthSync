@@ -108,6 +108,34 @@ void main() {
       expect(summary.totalIncome, 0);
       expect(summary.categories, isEmpty);
     });
+
+    test('a row between the user\'s own accounts is neither income nor spend',
+        () {
+      // The user is BOTH the sender and the recipient: money moved between
+      // their own accounts. The tax report used two independent `if`s, so
+      // this row was counted as income AND as spending at the same time —
+      // inflating both totals of the PDF the user files.
+      //
+      // The Home card and the Forecast screen already excluded it (see
+      // `resolveTransactionRole`); the tax report did not.
+      final summary = computeTaxSummary(
+        [
+          _tx(
+            amount: -5000,
+            senderId: 'me',
+            recipientId: 'me',
+            category: 'Transfer',
+          ),
+        ],
+        'me',
+      );
+
+      expect(summary.totalSpend, 0);
+      expect(summary.totalIncome, 0);
+      expect(summary.totalTax, 0);
+      expect(summary.categories, isEmpty);
+      expect(summary.months, isEmpty);
+    });
   });
 
   group('the category table', () {
