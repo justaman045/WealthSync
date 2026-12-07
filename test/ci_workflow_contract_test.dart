@@ -13,6 +13,45 @@ bool hasActiveScheduleTrigger(String workflow) {
   return RegExp(r'^  schedule:', multiLine: true).hasMatch(onBlock);
 }
 
+/// The body of the function whose declaration starts with [signature].
+///
+/// Brace-matched, so the assertion sees exactly the function's own code —
+/// not the rest of the file. A whole-file substring check is too coarse:
+/// the same expression can be legitimate in a different function (the nav
+/// bar's own "is it back on screen?" check) and broken in the one under
+/// test.
+String _functionBody(String source, String signature) {
+  final start = source.indexOf(signature);
+  if (start < 0) return '';
+  // Skip the parameter list: its `{ ... }` is a named-parameter block, not
+  // the body.
+  var i = source.indexOf('(', start);
+  if (i < 0) return '';
+  var parens = 0;
+  for (; i < source.length; i++) {
+    if (source[i] == '(') parens++;
+    if (source[i] == ')') {
+      parens--;
+      if (parens == 0) break;
+    }
+  }
+  var depth = 0;
+  var seenOpening = false;
+  for (var j = i; j < source.length; j++) {
+    final c = source[j];
+    if (c == '{') {
+      depth++;
+      seenOpening = true;
+    } else if (c == '}') {
+      depth--;
+      if (seenOpening && depth == 0) {
+        return source.substring(start, j + 1);
+      }
+    }
+  }
+  return source.substring(start);
+}
+
 /// Contract test for `.github/workflows/flutter_build.yml`.
 ///
 /// The CI pipeline is the only place several invariants are enforced (release
@@ -624,6 +663,136 @@ void main() {
         contains('pm clear'),
         reason: 'The launch-retry path wipes the app sandbox — and with it '
             'the runtime permissions, which then have to be granted again.',
+      );
+    });
+
+    test('the E2E runner gives every file enough time to finish', () {
+      // `wealth_sweep_1/2/3_test` each drive seven add-verify-delete round
+      // trips through the Wealth Builder. On CI's software renderer that took
+      // 14+ minutes, and the old 15-minute kill landed DURING the
+      // finalization of a test that had already passed ("##[group***✅" then
+      // "🎉 0 tests passed.") — the runner then reported a launch-level
+      // failure for a green test.
+      //
+      // A timeout that fires while the tool is finalizing is a HARNESS
+      // failure, not an app failure: it turns a green file red.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+
+      final timeoutMatch = RegExp(
+        r'timeout\s+"\$\{E2E_FILE_TIMEOUT_MIN:-(\d+)\}m"',
+      ).firstMatch(runner);
+      expect(
+        timeoutMatch,
+        isNotNull,
+        reason: 'The per-file timeout must be a single, overridable '
+            'setting — hard-coded values drift between the run and the '
+            'failure message.',
+      );
+      final minutes = int.parse(timeoutMatch!.group(1)!);
+      expect(
+        minutes,
+        greaterThanOrEqualTo(25),
+        reason: 'The slowest file needs more than 15 minutes on the software '
+            'renderer, so the timeout must leave room for the finalization '
+            'that follows the last assertion.',
+      );
+
+      // The failure message must quote the SAME value, or the report says
+      // "15m timeout" for a 25-minute run.
+      expect(
+        runner,
+        contains(r'launch_reason="${E2E_FILE_TIMEOUT_MIN:-25}m timeout'),
+        reason: 'The launch-failure reason must use the same timeout value '
+            'as the run itself.',
+      );
+      expect(
+        runner,
+        isNot(contains('launch_reason="15m timeout')),
+        reason: 'The hard-coded 15m message is stale.',
+      );
+    });
+
+    test('a target under the floating nav bar is not "on screen"', () {
+      // The bottom navigation bar is a FLOATING OVERLAY: the body scrolls
+      // BEHIND it (`extendBody: true` in `adaptive_scaffold.dart`). A target
+      // whose centre sits below the bar's top edge is covered by it, so a tap
+      // there lands on the NAV and not on the target — and the test then waits
+      // for a marker that can never appear.
+      //
+      // This is the bottom-edge twin of the status-bar trap (the Android
+      // status bar owns the top ~24 logical px, the nav pill the bottom
+      // ~86). The old 24 px margin let a covered target pass every geometric
+      // check: the CI screenshot proved it — "Outstanding" was under the nav
+      // pill.
+      final reachability =
+          File('integration_test/reachability.dart').readAsStringSync();
+      final helpers =
+          File('integration_test/test_helpers.dart').readAsStringSync();
+
+      // The logic lives in its own file so it can be UNIT tested: the
+      // helpers file is a 2 000-line harness that a widget test cannot
+      // import without dragging the whole app bootstrap in.
+      expect(
+        File('integration_test/reachability.dart').existsSync(),
+        isTrue,
+      );
+      expect(
+        reachability,
+        contains('ModalRoute.of'),
+        reason: 'A target inside a modal route (a bottom sheet) is drawn OVER '
+            'the nav bar, so it is never covered — the route check keeps the '
+            'bar from shrinking the band for the sheet fields.',
+      );
+      expect(
+        reachability,
+        contains('isWithinElement'),
+        reason: 'The nav bar\'s OWN children (the tab icons) are ON the bar, '
+            'not under it. Excluding them would break `tapNavTab` — i.e. '
+            'every test that switches tabs.',
+      );
+
+      // The reachability check itself: it must consult the overlay, and it
+      // must NOT use the plain bottom margin (that is the check that let the
+      // covered target through).
+      final reachable =
+          _functionBody(reachability, 'bool isReachable(');
+      expect(
+        reachable,
+        contains('overlayCoverTop'),
+        reason: 'The reachability check must consult the overlay.',
+      );
+      expect(
+        reachable,
+        contains('rect.center.dy > coverTop'),
+        reason: 'A target whose centre is below the overlay\'s top edge is '
+            'covered by it and must not be treated as reachable.',
+      );
+      expect(
+        reachable,
+        isNot(contains('size.height - margin')),
+        reason: 'The plain bottom margin is the check that let a nav-covered '
+            'target through.',
+      );
+
+      // The helpers must pass the REAL nav bar as the overlay, and both
+      // helpers must share that ONE check, or they drift apart again.
+      final wrapper = _functionBody(helpers, 'bool _isReachable(');
+      expect(
+        wrapper,
+        contains('find.byType(BottomNavBar)'),
+        reason: 'The overlay is the app\'s floating nav bar.',
+      );
+      final scroll = _functionBody(helpers, 'Future<bool> scrollUntilVisible(');
+      expect(
+        scroll,
+        contains('_isReachable'),
+        reason: 'The scroll helper must use the shared reachability check.',
+      );
+      final tap = _functionBody(helpers, 'Future<void> tapWhenVisible(');
+      expect(
+        tap,
+        contains('_isReachable'),
+        reason: 'The tap helper must use the shared reachability check.',
       );
     });
 

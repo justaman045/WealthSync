@@ -327,6 +327,32 @@ mutate "the Analytics screen keeps a stale filtered cache" \
   "      if (mounted) setState(() {});" \
   "test/analytics_filter_cache_test.dart"
 
+# ── The E2E reachability band ───────────────────────────────────────────────
+# The bottom nav is a FLOATING OVERLAY: the body scrolls BEHIND it, so a
+# target under the pill is covered by it and the tap lands on the nav. The
+# old plain `size.height - margin` band let such a target through — the CI
+# screenshot showed "Outstanding" sitting under the nav pill.
+#
+# The exemption for the overlay's OWN children is just as important: the nav
+# tab icons live inside the pill, and `tapNavTab` taps exactly those.
+mutate "a target under the floating nav bar is treated as reachable" \
+  "integration_test/reachability.dart" \
+  "      if (coverTop != null && rect.center.dy > coverTop) return false;" \
+  "      // mutated: the overlay no longer excludes its covered band" \
+  "test/e2e_reachability_test.dart"
+
+mutate "the floating nav bar covers its own tab icons" \
+  "integration_test/reachability.dart" \
+  "    if (isWithinElement(targetEl, overlayEl)) return null;" \
+  "    // mutated: the overlay's own children are no longer exempt" \
+  "test/e2e_reachability_test.dart"
+
+mutate "the floating nav bar covers a bottom sheet's fields" \
+  "integration_test/reachability.dart" \
+  "    if (ModalRoute.of(targetEl) != ModalRoute.of(overlayEl)) return null;" \
+  "    // mutated: the modal-route exemption is gone" \
+  "test/e2e_reachability_test.dart"
+
 echo
 echo "mutation checks: $PASS proved, $FAIL vacuous"
 [ "$FAIL" -eq 0 ]

@@ -481,7 +481,14 @@ run_file() {
   # means the app never raises the MODAL permission prompt that would
   # otherwise leave the Wealth Builder on its skeleton grid forever.
   prepare_app
-  timeout 15m flutter test "$f" -d emulator-5554 --no-uninstall \
+  # The per-file timeout has to cover the SLOWEST file on the slowest
+  # renderer. `wealth_sweep_1/2/3_test` each drive seven add-verify-delete
+  # round trips through the Wealth Builder; on CI's software renderer that
+  # took 14+ minutes, and the 15-minute kill landed DURING the finalization
+  # of a test that had already passed ("##[group***✅" then
+  # "🎉 0 tests passed.") — the runner then reported a launch-level failure
+  # for a green test. The timeout is therefore generous and overridable.
+  timeout "${E2E_FILE_TIMEOUT_MIN:-25}m" flutter test "$f" -d emulator-5554 --no-uninstall \
     --dart-define=TEST_EMAIL="$email" \
     --dart-define=TEST_PASSWORD="$password" \
     --dart-define=PRO_TEST_EMAIL="$PRO_TEST_EMAIL" \
@@ -629,15 +636,15 @@ for f in $TEST_FILES; do
   if [ "$RC" -eq 0 ]; then
     PASS_COUNT=$((PASS_COUNT + 1))
   elif device_ok && { [ "$RC" = "124" ] || [ ! -s "build/report/parts/$name.json" ]; }; then
-    # Launch-level failure: either the 15m timeout killed the file (the app
-    # froze/ANR'd under the software renderer and never printed a result) or
-    # the run ended without a single test event (the app never connected or
+    # Launch-level failure: either the per-file timeout killed the file (the
+    # app froze/ANR'd under the software renderer and never printed a result)
+    # or the run ended without a single test event (the app never connected or
     # the tool died before any output). Both can leave the emulator in a bad
     # state, so retry once on a fresh qemu — a genuine bug will just fail the
     # retry too. A hang where the device ALSO went offline falls through to
     # the offline-recovery path below.
     if [ "$RC" = "124" ]; then
-      launch_reason="15m timeout, device reachable (hang)"
+      launch_reason="${E2E_FILE_TIMEOUT_MIN:-25}m timeout, device reachable (hang)"
     else
       launch_reason="no test events, device reachable"
     fi

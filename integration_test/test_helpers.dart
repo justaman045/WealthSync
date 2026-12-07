@@ -23,6 +23,7 @@ import 'package:money_control/main.dart' as app;
 import 'package:money_control/Services/feature_flag_service.dart';
 import 'package:money_control/Services/performance_controller.dart';
 import 'package:path_provider/path_provider.dart';
+import 'reachability.dart';
 import 'test_credentials.dart';
 
 /// The 26 per-asset-type subcollections under `users/{email}/` (matches
@@ -498,6 +499,19 @@ Future<void> tapUntilMarker(
   );
 }
 
+/// Whether [finder]'s first match is in a band a tap can actually reach.
+///
+/// Excludes the floating bottom navigation bar (a target under it is covered
+/// by it — see `reachability.dart`) and a small margin on the other edges.
+bool _isReachable(WidgetTester tester, Finder finder, double margin) {
+  return isReachable(
+    tester,
+    finder,
+    margin,
+    overlay: find.byType(BottomNavBar),
+  );
+}
+
 /// Bounded scroll: drags the on-screen (active) scrollable until [finder] is
 /// actually on-screen. Returns true once [finder] is visible on screen.
 ///
@@ -522,16 +536,7 @@ Future<bool> scrollUntilVisible(
 }) async {
   bool onScreen() {
     if (finder.evaluate().isEmpty) return false;
-    try {
-      final rect = tester.getRect(finder.first);
-      final size = tester.view.physicalSize / tester.view.devicePixelRatio;
-      return rect.center.dx >= margin &&
-          rect.center.dx <= size.width - margin &&
-          rect.center.dy >= margin &&
-          rect.center.dy <= size.height - margin;
-    } catch (_) {
-      return false;
-    }
+    return _isReachable(tester, finder, margin);
   }
 
   Rect? targetRect() {
@@ -603,14 +608,7 @@ Future<void> tapWhenVisible(
     await pumpReal(tester);
     if (finder.evaluate().isEmpty) continue;
     try {
-      final rect = tester.getRect(finder.first);
-      final size = tester.view.physicalSize / tester.view.devicePixelRatio;
-      final centerOnScreen =
-          rect.center.dx >= margin &&
-          rect.center.dx <= size.width - margin &&
-          rect.center.dy >= margin &&
-          rect.center.dy <= size.height - margin;
-      if (!centerOnScreen) continue;
+      if (!_isReachable(tester, finder, margin)) continue;
     } catch (_) {
       continue;
     }
