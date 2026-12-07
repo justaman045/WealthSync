@@ -62,6 +62,13 @@ TransactionRole resolveTransactionRoleByIds({
   required Object? recipientId,
   required String uid,
 }) {
+  // An empty uid means "there is no signed-in user". It must NOT be treated
+  // as a real id: the model stores an absent id as '', so every INCOME row
+  // carries `senderId == ''` and would be classified as the user's own
+  // expense — the screen would report the salary as spending. Callers that
+  // can run without a session (`export_service.dart` uses
+  // `currentUser?.uid ?? ''`) depend on this.
+  if (uid.isEmpty) return TransactionRole.none;
   final isSender = senderId == uid;
   final isRecipient = recipientId == uid;
   if (isSender && isRecipient) return TransactionRole.selfTransfer;

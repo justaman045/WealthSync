@@ -290,6 +290,12 @@ mutate "a self-transfer is classified as income" \
   "  if (isSender && isRecipient) return TransactionRole.income;" \
   "test/transaction_role_test.dart"
 
+mutate "an empty uid is treated as a real id" \
+  "lib/Utils/transaction_role.dart" \
+  "  if (uid.isEmpty) return TransactionRole.none;" \
+  "  if (false) return TransactionRole.none;" \
+  "test/transaction_role_test.dart"
+
 mutate "the Audit screen audits a self-transfer's amount" \
   "lib/Services/audit_service.dart" \
   "      if (role == TransactionRole.selfTransfer) continue;" \

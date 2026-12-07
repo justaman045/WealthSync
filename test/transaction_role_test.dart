@@ -178,6 +178,33 @@ void main() {
         ),
       );
     });
+
+    test('an empty uid means "no signed-in user", not "the empty id"', () {
+      // The model stores an absent id as '', so EVERY income row carries
+      // `senderId == ''`. A caller without a session (`export_service.dart`
+      // uses `currentUser?.uid ?? ''`) would otherwise have the salary
+      // classified as the user's own spending.
+      expect(
+        resolveTransactionRoleByIds(
+          senderId: '',
+          recipientId: 'someone',
+          uid: '',
+        ),
+        TransactionRole.none,
+      );
+      expect(
+        resolveTransactionRoleByIds(
+          senderId: '',
+          recipientId: '',
+          uid: '',
+        ),
+        TransactionRole.none,
+      );
+      expect(
+        resolveTransactionRole(_tx(amount: 500, senderId: '', recipientId: 'x'), ''),
+        TransactionRole.none,
+      );
+    });
   });
 
   group('the reports themselves exclude a self-transfer', () {
