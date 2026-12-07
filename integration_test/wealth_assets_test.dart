@@ -24,10 +24,10 @@ void main() {
       await pc.refreshFromFirestore();
       await pumpAndSettleSafe(tester);
     }
-    for (var i = 0; i < 30; i++) {
-      await pumpReal(tester);
-      if (find.text('FD / RD').evaluate().isNotEmpty) break;
-    }
+    // The Wealth Builder shows a skeleton grid until the portfolio and the
+    // location lookup have resolved — wait for the real content instead of
+    // pumping a fixed number of frames.
+    await waitForWealthBuilder(tester);
 
     // ── 1. FD / RD (generic AssetDetailScreen) ──────────────────────────────
     await tapUntilMarker(tester, find.text('FD / RD'), find.text('Add FD / RD'));

@@ -568,6 +568,65 @@ void main() {
       );
     });
 
+    test('the E2E runner pre-grants the runtime permissions the app asks for',
+        () {
+      // The location permission prompt is MODAL. An automated test has nobody
+      // to tap "Allow", so the app's first render — which waits for the geo
+      // lookup — never completes and the Wealth Builder stays on its skeleton
+      // grid forever. That is what failed 6 of the 26 CI files.
+      //
+      // `pm grant` only works on an INSTALLED package, and `flutter test`
+      // installs the APK as part of running a file. So the runner has to
+      // install the app itself, before the first file, and grant the
+      // permissions there.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+
+      expect(
+        runner,
+        contains('pm grant'),
+        reason: 'The runner must grant the runtime permissions the app would '
+            'otherwise ask for at runtime — a modal prompt has no one to '
+            'answer it in an automated test.',
+      );
+      expect(
+        runner,
+        contains('ACCESS_FINE_LOCATION'),
+      );
+      expect(
+        runner,
+        contains('ACCESS_COARSE_LOCATION'),
+      );
+      expect(
+        runner,
+        contains('pm path'),
+        reason: '`pm grant` fails on a package that is not installed, so the '
+            'runner must make sure the app is on the device first.',
+      );
+      expect(
+        runner,
+        contains('adb install'),
+        reason: 'The runner must install the app before granting the '
+            'permissions.',
+      );
+
+      // The grant has to happen for EVERY file, not once: the launch-retry
+      // path runs `pm clear`, which resets the runtime permissions.
+      final prepareCalls = RegExp(r'^\s*prepare_app\s*$', multiLine: true)
+          .allMatches(runner)
+          .length;
+      expect(
+        prepareCalls,
+        greaterThanOrEqualTo(1),
+        reason: 'The preparation must be invoked from the runner.',
+      );
+      expect(
+        runner,
+        contains('pm clear'),
+        reason: 'The launch-retry path wipes the app sandbox — and with it '
+            'the runtime permissions, which then have to be granted again.',
+      );
+    });
+
     test('the release smoke test installs the built artifact', () {      final smoke = job('android_smoke');
       expect(smoke, contains('bash tool/smoke_release_apk.sh'));
       expect(

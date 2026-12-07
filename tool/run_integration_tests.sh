@@ -196,6 +196,91 @@ assert_viewport() {
   return 1
 }
 
+# Turns the device's location service OFF.
+#
+# WHY: the Wealth Builder resolves the user's city before it draws ANY
+# content (the targets must not be derived from the national baseline and
+# then patched). That lookup asks for the runtime location permission when it
+# has not been granted yet, and the permission prompt is MODAL: until the
+# user answers it the lookup never completes, so the screen stays on its
+# skeleton grid — forever, because an automated test has nobody to tap
+# "Allow". On CI that made every wealth file fail with "Timed out waiting
+# for ... 'FD / RD'" while the screen was still showing skeletons.
+#
+# With the location service off there is no position to obtain, so the app
+# never asks for the permission and falls back to the national baseline
+# immediately. The geo resolution itself is covered by the unit tests
+# (test/geo_service_test.dart); no E2E file asserts on the detected city.
+#
+# The setting lives in the device's settings database and therefore survives
+# the per-file emulator restarts. Applying it again after every boot keeps
+# that guarantee explicit.
+disable_location_service() {
+  adb shell settings put secure location_mode 0 >/dev/null 2>&1 || true
+}
+
+# Makes sure the app package EXISTS on the device.
+#
+# `adb shell pm grant` only works on an installed package, and `flutter test`
+# installs the APK as part of running a file — i.e. AFTER the moment we would
+# want to grant the permissions. So the package has to be there first.
+#
+# The install is a placeholder: `flutter test` rebuilds and reinstalls the
+# same APK (with `--no-uninstall`, i.e. `adb install -r`, which PRESERVES the
+# runtime permissions — verified on the emulator). Only the package's
+# existence matters here, not its code.
+ensure_app_installed() {
+  local pkg="app.vercel.justaman045.money_control"
+  if adb shell pm path "$pkg" 2>/dev/null | grep -q '^package:'; then
+    return 0
+  fi
+  local apk="build/app/outputs/flutter-apk/app-debug.apk"
+  if [ ! -f "$apk" ]; then
+    echo "Preparing the app: building the debug APK so the package can be installed..."
+    flutter build apk --debug >/dev/null 2>&1 || {
+      echo "::warning::could not build the debug APK for the pre-install; the permissions may have to be granted by the app itself."
+      return 1
+    }
+  fi
+  adb install -r "$apk" >/dev/null 2>&1 || {
+    echo "::warning::could not pre-install the debug APK; the permissions may have to be granted by the app itself."
+    return 1
+  }
+  return 0
+}
+
+# Grants the runtime permissions the app would otherwise ask for at runtime.
+#
+# WHY: the location permission prompt is MODAL. An automated test has nobody
+# to tap "Allow", so the app's first render — which waits for the geo lookup
+# — never completes and the whole Wealth Builder stays on its skeleton grid.
+# That is what failed 6 of the 26 CI files.
+#
+# The app no longer depends on the grant (it checks whether the location
+# service is even on, and bounds the permission request), but a granted
+# permission removes the prompt entirely, which is deterministic instead of
+# timing-dependent.
+#
+# `pm clear` (the launch-retry path) resets the runtime permissions, so this
+# has to run again after it.
+grant_runtime_permissions() {
+  local pkg="app.vercel.justaman045.money_control"
+  adb shell pm grant "$pkg" android.permission.ACCESS_FINE_LOCATION >/dev/null 2>&1 || true
+  adb shell pm grant "$pkg" android.permission.ACCESS_COARSE_LOCATION >/dev/null 2>&1 || true
+}
+
+# Prepares the device for a file: the app is installed, its runtime
+# permissions are granted and the location service is off.
+#
+# Called for EVERY file (and every retry) rather than once: the per-file
+# emulator restart and the `pm clear` on the launch-retry path both undo the
+# grant.
+prepare_app() {
+  disable_location_service
+  ensure_app_installed || true
+  grant_runtime_permissions
+}
+
 # Boots one qemu and waits for it to report boot_completed. Returns 0 on
 # success. Split out so restart_emulator can retry a transient boot failure.
 _launch_and_wait() { # avd_name emulator_bin
@@ -212,6 +297,7 @@ _launch_and_wait() { # avd_name emulator_bin
   for _ in $(seq 1 "$boot_tries"); do
     if device_ok && [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
       echo "Emulator restarted and booted."
+      disable_location_service
       if [ "${E2E_SKIP_VIEWPORT_CHECK:-0}" != "1" ]; then
         assert_viewport || return 2
       fi
@@ -389,6 +475,12 @@ run_file() {
   # The output is teed into a per-file log so a NETWORK/auth-transport failure
   # can be told apart from a genuine assertion failure (see
   # file_hit_network_failure). tee keeps the console output live.
+  #
+  # The device is prepared BEFORE the run: the app package must exist so the
+  # runtime permissions can be granted, and a granted location permission
+  # means the app never raises the MODAL permission prompt that would
+  # otherwise leave the Wealth Builder on its skeleton grid forever.
+  prepare_app
   timeout 15m flutter test "$f" -d emulator-5554 --no-uninstall \
     --dart-define=TEST_EMAIL="$email" \
     --dart-define=TEST_PASSWORD="$password" \
@@ -486,6 +578,10 @@ if [ "${E2E_SKIP_VIEWPORT_CHECK:-0}" != "1" ]; then
     exit 2
   fi
 fi
+# The first file runs on the emulator the CI action booted; the per-file
+# restarts re-apply this in _launch_and_wait. `prepare_app` (called from
+# `run_file`) is what installs the app and grants the runtime permissions
+# for EVERY file and every retry.
 
 for f in $TEST_FILES; do
   name=$(basename "$f" .dart)
@@ -548,6 +644,16 @@ for f in $TEST_FILES; do
     echo "FAIL: $name ($launch_reason — restarting emulator and retrying once)."
     if restart_emulator; then
       pull_screenshots
+      # Wipe the app's PRIVATE storage before the retry. A launch-level
+      # failure can be caused by state the previous file left in the app's
+      # own storage (a half-written local backup, a stale snapshot, a
+      # SharedPreferences entry): the storage survives the emulator restart,
+      # so a retry without this inherits exactly the state that broke the
+      # launch. `pm clear` only touches the app's sandbox — the Firestore
+      # account data is unaffected, and the test signs in again.
+      adb shell pm clear app.vercel.justaman045.money_control >/dev/null 2>&1 || true
+      # `pm clear` resets the runtime permissions too, so `prepare_app` (in
+      # `run_file`) has to grant them again before the retry launches.
       RC2=0
       run_file "$f" "$name" || RC2=$?
       if [ "$RC2" -eq 0 ]; then

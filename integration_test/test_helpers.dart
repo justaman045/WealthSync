@@ -14,8 +14,10 @@ import 'package:firebase_core/firebase_core.dart';
 import 'package:get/get.dart';
 import 'package:integration_test/integration_test.dart';
 import 'package:money_control/Components/bottom_nav_bar.dart';
+import 'package:money_control/Components/methods.dart';
 import 'package:money_control/Config/app_strings.dart';
 import 'package:money_control/Config/feature_flags.dart';
+import 'package:money_control/Controllers/transaction_controller.dart';
 import 'package:money_control/firebase_options.dart';
 import 'package:money_control/main.dart' as app;
 import 'package:money_control/Services/feature_flag_service.dart';
@@ -1251,6 +1253,93 @@ Future<void> createTransaction(
     fail('Payment screen did not close after submitting transaction');
   }
   await waitForHome(tester);
+}
+
+/// Waits for the Wealth Builder to finish loading and show its asset cards.
+///
+/// The screen draws a skeleton grid until BOTH the portfolio and the
+/// location lookup have resolved, so the first content frame can be many
+/// seconds away on a slow CI link. A fixed number of pumps (the old
+/// `for (i < 30) pumpReal()`) is a race: on CI the card was still missing
+/// when the loop ended, and the file died with "Timed out waiting for ...
+/// 'FD / RD'" while the screen was still showing skeletons.
+Future<void> waitForWealthBuilder(
+  WidgetTester tester, {
+  int seconds = 90,
+}) async {
+  await waitFor(tester, find.text('FD / RD'), seconds: seconds);
+}
+
+/// Waits until the transaction named [name] has reached the app.
+///
+/// A transaction only reaches the app once the Firestore snapshot that
+/// carries it has landed. The write itself is not instant: the E2E suite once
+/// saw two consecutive writes land 105 SECONDS apart on a slow CI link, and
+/// `saveTransaction` gives up after 5 seconds and parks the row in the
+/// offline queue. A test that navigates away right after saving therefore
+/// reaches the next screen BEFORE the data exists — the Analytics screen
+/// then reported "Income ₹1,200 / Expenses ₹0" because the ₹500 send had
+/// not arrived yet, and the expense-breakdown chart never rendered.
+///
+/// The check is on the controller's transaction list, not on a text finder:
+/// the home screen only shows the 8 most recent transactions, so a UI-based
+/// check would be wrong once the account has more history than that.
+///
+/// This helper closes that hole: it waits for the row to arrive and, if it
+/// has not after [firstWaitSeconds], flushes the offline queue (the same
+/// replay the Home screen's pull-to-refresh does) and keeps waiting.
+Future<void> waitForTransactionVisible(
+  WidgetTester tester,
+  String name, {
+  int firstWaitSeconds = 30,
+  int totalSeconds = 180,
+}) async {
+  final controller = Get.isRegistered<TransactionController>()
+      ? Get.find<TransactionController>()
+      : null;
+  var waited = 0;
+  var flushed = false;
+  while (waited < totalSeconds) {
+    final budget = flushed ? totalSeconds : firstWaitSeconds;
+    while (waited < budget) {
+      await pumpReal(tester);
+      waited++;
+      final arrived = controller?.transactions.any(
+            (tx) => tx.recipientName == name,
+          ) ??
+          false;
+      if (arrived) return;
+    }
+    if (!flushed) {
+      // The write probably timed out and is sitting in the offline queue.
+      flushed = true;
+      await syncPendingTransactions().catchError((Object e) {
+        debugPrint('waitForTransactionVisible: queue flush failed: $e');
+      });
+      await pumpReal(tester);
+    }
+  }
+  fail(
+    'Timed out waiting for the transaction "$name" to arrive. '
+    'The write may still be in flight, or it may have been lost.',
+  );
+}
+
+/// Waits until every one of [names] is on screen.
+Future<void> waitForTransactionsVisible(
+  WidgetTester tester,
+  List<String> names, {
+  int firstWaitSeconds = 30,
+  int totalSeconds = 180,
+}) async {
+  for (final name in names) {
+    await waitForTransactionVisible(
+      tester,
+      name,
+      firstWaitSeconds: firstWaitSeconds,
+      totalSeconds: totalSeconds,
+    );
+  }
 }
 
 /// From the home screen, creates a receive transaction through the UI.
