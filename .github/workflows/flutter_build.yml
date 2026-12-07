@@ -333,11 +333,25 @@ jobs:
           arch: x86_64
           target: google_apis
           force-avd-creation: false
+          # The AVD name is shared by THREE places: the action's launch, the
+          # pre-launch pin script, and the runner script's per-file restarts
+          # (`-avd <name>`). They must name the same AVD or the first file
+          # runs on one screen and the rest on another.
+          avd-name: test
           # The GPU mode comes from the workflow-level env var so the action's
           # launch and the runner script's per-file restarts always agree.
           emulator-options: -no-snapshot-save -no-window -gpu ${{ env.E2E_GPU_MODE }} -noaudio -no-boot-anim -camera-back none -no-metrics
           cores: 4
           disable-animations: true
+          # The runner image's AVD is created WITHOUT a hardware profile, so it
+          # gets the SDK's default 320x640 mdpi screen — a different layout
+          # from the 411x914 the E2E suite is written against. Pin it before
+          # the first launch: the runner script's per-file restarts use `-avd`
+          # with no skin flags, so the size has to live in the AVD config for
+          # every launch to match. The script also reads the expected numbers
+          # from the same env vars, so the pin and the post-boot assertion can
+          # never disagree.
+          pre-emulator-launch-script: bash tool/ci_emulator_config.sh
           # Invoked as a single line because this action executes its `script:`
           # input one line at a time via `/usr/bin/sh -c` — multi-line loops
           # must live in the committed bash file instead.
@@ -352,6 +366,17 @@ jobs:
           # renderer, so the per-file restarts must not fall back to a different
           # (removed) GPU mode.
           E2E_GPU_MODE: ${{ env.E2E_GPU_MODE }}
+          # The viewport the E2E suite is written against: 1080x2400 @ 420dpi
+          # is 411x914 logical pixels. The same numbers drive
+          # tool/ci_emulator_config.sh (which pins the AVD) and the runner's
+          # post-boot assertion (which fails loudly on a mismatch), so the
+          # two can never drift apart.
+          E2E_EXPECT_WIDTH: "1080"
+          E2E_EXPECT_HEIGHT: "2400"
+          E2E_EXPECT_DENSITY: "420"
+          # The AVD the runner script restarts between files. It must be the
+          # same AVD the action booted and the pin script edited.
+          E2E_AVD_NAME: test
           # The harness wipes each account's data before every test file, so
           # one file cannot skew the next. It is opt-in (off by default)
           # because the wipe is irreversible and the same code path runs

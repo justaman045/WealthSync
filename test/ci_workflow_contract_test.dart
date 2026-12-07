@@ -281,6 +281,49 @@ void main() {
       }
     });
 
+    test('E2E files that write to the device storage clean it up first', () {
+      // The app's private storage survives an emulator restart — and the
+      // runner restarts the emulator between files — so anything a file
+      // writes there is still there for the NEXT run of that file. Firestore
+      // is wiped between runs; the device's files are not.
+      //
+      // `full_backup_test` wrote an automatic snapshot into the app's
+      // documents directory. On its second run that stale snapshot was still
+      // there, and the shrink-guard correctly refused to overwrite the "more
+      // complete" copy (overwriting it is what destroyed the only local
+      // backup on 2026-10-21) — so the write returned false and the file
+      // failed, having passed on the first run.
+      //
+      // The fix belongs in the TEST, not in the guard: a data-loss guard must
+      // never be weakened to make a test pass.
+      final source =
+          File('integration_test/full_backup_test.dart').readAsStringSync();
+
+      expect(
+        source,
+        contains('clearLocalSnapshot'),
+        reason: 'The file must clear the device storage it writes to, or it '
+            'fails on every run after the first.',
+      );
+
+      // It must be cleared BEFORE the write, not only after: the stale copy
+      // from the previous run is what blocks the write.
+      final clearIndex = source.indexOf('clearLocalSnapshot');
+      final writeIndex = source.indexOf('writeLocalSnapshot');
+      expect(
+        clearIndex,
+        isNonNegative,
+        reason: 'The device storage must be cleared.',
+      );
+      expect(writeIndex, isNonNegative);
+      expect(
+        clearIndex,
+        lessThan(writeIndex),
+        reason: 'The storage must be cleared BEFORE the write — clearing it '
+            'only afterwards leaves the stale copy in place for the next run.',
+      );
+    });
+
     test('integration job must not be permanently disabled', () {
       final integration = job('integration_test');
       // The E2E suite is opt-in: it runs on an explicit `workflow_dispatch`
@@ -435,8 +478,97 @@ void main() {
       );
     });
 
-    test('the release smoke test installs the built artifact', () {
-      final smoke = job('android_smoke');
+    test('the E2E viewport is pinned to one screen size, everywhere', () {
+      // The E2E suite is written for ONE viewport: 1080x2400 @ 420dpi is
+      // 411x914 logical pixels. The CI runner image's AVD is created without
+      // a hardware profile, so it gets the SDK's default 320x640 mdpi
+      // screen — a completely different layout.
+      //
+      // A viewport mismatch is SILENT: the app runs, the tests launch, and
+      // the failures look like app bugs (a field that scrolls out of view
+      // makes the tap miss it -> "The IME never attached to the field"; a
+      // card that never renders makes the file time out waiting for it).
+      // The first CI dispatch produced 14 such failures out of 26 files.
+      //
+      // So the size must be pinned in the AVD config (the runner restarts
+      // the emulator per file with `-avd <name>` and no skin flags, so a
+      // command-line flag would only apply to the FIRST file), and the
+      // runner must assert the viewport after every boot.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+      final pinScript = File('tool/ci_emulator_config.sh');
+
+      expect(
+        pinScript.existsSync(),
+        isTrue,
+        reason: 'The AVD config that pins the CI screen must exist.',
+      );
+      expect(
+        workflow,
+        contains('pre-emulator-launch-script: bash tool/ci_emulator_config.sh'),
+        reason: 'The AVD must be pinned BEFORE the first launch — the runner '
+            'script restarts the emulator per file with `-avd`, so the size '
+            'has to live in the AVD config, not in a launch flag.',
+      );
+
+      // The runner must assert the viewport, not just hope for it: a silent
+      // mismatch is exactly what produced 14 bogus app failures.
+      expect(
+        runner,
+        contains('assert_viewport'),
+        reason: 'The runner must fail loudly on a viewport mismatch.',
+      );
+      expect(
+        runner,
+        contains('E2E_EXPECT_WIDTH'),
+        reason: 'The expected viewport must be overridable, like the GPU '
+            'mode, so a developer can point the suite at another screen.',
+      );
+
+      // The workflow, the pin script and the runner must all name the SAME
+      // screen — three copies of the number that can drift is the failure
+      // mode this whole mechanism exists to prevent.
+      final workflowWidth = RegExp(
+        r'E2E_EXPECT_WIDTH:\s*"([^"]+)"',
+      ).firstMatch(workflow)?.group(1);
+      final runnerWidth = RegExp(
+        r'E2E_EXPECT_WIDTH="\$\{E2E_EXPECT_WIDTH:-([^}]+)\}"',
+      ).firstMatch(runner)?.group(1);
+      final scriptWidth = RegExp(
+        r'E2E_EXPECT_WIDTH:-([0-9]+)\}',
+      ).firstMatch(pinScript.readAsStringSync())?.group(1);
+
+      expect(workflowWidth, isNotNull);
+      expect(runnerWidth, isNotNull);
+      expect(scriptWidth, isNotNull);
+      expect(
+        runnerWidth,
+        workflowWidth,
+        reason: 'The workflow and the runner must expect the same width.',
+      );
+      expect(
+        scriptWidth,
+        workflowWidth,
+        reason: 'The AVD pin and the post-boot assertion must name the same '
+            'width, or the assertion fails on a screen the script just set.',
+      );
+
+      // The expected logical size must be the one the suite is written for.
+      // 1080x2400 @ 420dpi is 411x914 logical.
+      final density = RegExp(
+        r'E2E_EXPECT_DENSITY:\s*"([^"]+)"',
+      ).firstMatch(workflow)?.group(1);
+      expect(density, isNotNull);
+      final logicalWidth = (int.parse(workflowWidth!) * 160) ~/ int.parse(density!);
+      expect(
+        logicalWidth,
+        411,
+        reason: 'The E2E suite is written against a 411-logical-pixel-wide '
+            'screen. Changing the viewport means the suite has to be '
+            're-validated on the new one.',
+      );
+    });
+
+    test('the release smoke test installs the built artifact', () {      final smoke = job('android_smoke');
       expect(smoke, contains('bash tool/smoke_release_apk.sh'));
       expect(
         File('tool/smoke_release_apk.sh').existsSync(),

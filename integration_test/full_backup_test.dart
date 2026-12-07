@@ -235,8 +235,27 @@ void main() {
       // ---- AUTOMATIC DEVICE SNAPSHOT --------------------------------------
       // The background worker takes one of these once a day, so the account
       // is recoverable even for a user who never opens the backup screen.
+      //
+      // Clear any snapshot left on the device FIRST. The snapshot lives in
+      // the app's private storage, which survives an emulator restart (and
+      // therefore every run of this file), while the Firestore data it
+      // mirrors is wiped between runs. So a second run of this file finds a
+      // STALE snapshot holding documents the new archive does not have —
+      // and the shrink-guard correctly refuses to overwrite the more
+      // complete copy, so the write below returned false.
+      //
+      // That guard is right and must not be weakened: overwriting the only
+      // complete copy is what destroyed the local backup on 2026-10-21. The
+      // test was the thing at fault — it assumed a pristine device.
+      await FullBackupService.clearLocalSnapshot(userEmail);
+
       final written = await FullBackupService.writeLocalSnapshot(reparsed);
-      expect(written, isTrue);
+      expect(
+        written,
+        isTrue,
+        reason: 'the automatic snapshot was refused — a stale snapshot from '
+            'an earlier run survived the wipe and the shrink-guard kept it',
+      );
 
       expect(
         await FullBackupService.hasLocalSnapshot(userEmail),
@@ -299,6 +318,13 @@ void main() {
       expect(find.text(AppStrings.backupKeepOwnCopy), findsWidgets);
       expect(find.text(AppStrings.backupDownload), findsWidgets);
       expect(find.text(AppStrings.backupRestoreFromFile), findsWidgets);
+
+      // Leave the device as it was found: the snapshot written above lives in
+      // the app's private storage, which survives an emulator restart and
+      // therefore every run of this file. The next run clears it itself, but
+      // leaving a stale copy behind is exactly the state that made this file
+      // fail on its second run.
+      await FullBackupService.clearLocalSnapshot(userEmail);
     },
   );
 }

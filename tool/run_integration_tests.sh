@@ -117,6 +117,85 @@ recover_device() {
 # can never disagree.
 E2E_GPU_MODE="${E2E_GPU_MODE:-swiftshader_indirect}"
 
+# The viewport the E2E suite is written against: 1080x2400 @ 420dpi is
+# 411x914 logical pixels. The same numbers are used by
+# tool/ci_emulator_config.sh, which pins the AVD's config.ini, so the
+# runner and the AVD config cannot drift apart.
+E2E_EXPECT_WIDTH="${E2E_EXPECT_WIDTH:-1080}"
+E2E_EXPECT_HEIGHT="${E2E_EXPECT_HEIGHT:-2400}"
+E2E_EXPECT_DENSITY="${E2E_EXPECT_DENSITY:-420}"
+
+# Fails loudly when the emulator's screen is not the viewport the suite was
+# written against.
+#
+# WHY: a viewport mismatch is SILENT. The app still runs, the tests still
+# launch, and the failures look like app bugs:
+#
+#   * a form field that scrolls out of view makes the tap miss it, the IME
+#     never attaches, and the file dies with "Could not enter ... The IME
+#     never attached to the field";
+#   * a card that never renders makes the file time out waiting for it.
+#
+# The first CI dispatch produced 14 such failures out of 26 files — all of
+# them caused by the runner image's 320x640 mdpi AVD against a suite written
+# for 411x914. One loud line here turns that class of mystery into a
+# one-line diagnosis.
+#
+# A `wm size`/`wm density` OVERRIDE is reported and then cleared: the
+# override is what the app actually sees (the effective display is the
+# override, not the physical one), and it persists in the device's settings
+# across emulator restarts — so a stale override from an earlier session
+# silently changes the layout. Clearing it makes the numbers below describe
+# what the app will really get.
+assert_viewport() {
+  # No device means no viewport to assert. The runner does not boot the
+  # emulator itself for the first file (the CI action boots it; locally the
+  # developer's own emulator is already running), so an unreachable device
+  # here is normal — the per-file device-recovery path handles it. Failing
+  # with a viewport error would be a misleading diagnosis.
+  if ! device_ok; then
+    echo "Viewport check skipped: no emulator reachable yet."
+    return 0
+  fi
+
+  local raw_size raw_density
+  raw_size="$(adb shell wm size 2>/dev/null | tr -d '\r')"
+  raw_density="$(adb shell wm density 2>/dev/null | tr -d '\r')"
+
+  if echo "$raw_size" | grep -qi 'override' || echo "$raw_density" | grep -qi 'override'; then
+    echo "::warning::the emulator had a wm size/density override, which silently changes the layout the app sees. Clearing it."
+    echo "::warning::$raw_size"
+    echo "::warning::$raw_density"
+  fi
+  # `wm size reset` / `wm density reset` are no-ops when nothing is
+  # overridden, and they fail harmlessly on a device that does not support
+  # them.
+  adb shell wm size reset >/dev/null 2>&1 || true
+  adb shell wm density reset >/dev/null 2>&1 || true
+
+  local size density
+  size="$(adb shell wm size 2>/dev/null | tr -d '\r')"
+  density="$(adb shell wm density 2>/dev/null | tr -d '\r')"
+
+  # "Physical size: 1080x2400" -> "1080x2400"
+  local got_w got_h got_d
+  got_w="$(echo "$size" | grep -i 'physical size' | head -1 | sed -nE 's/.*: *([0-9]+)x([0-9]+).*/\1/p')"
+  got_h="$(echo "$size" | grep -i 'physical size' | head -1 | sed -nE 's/.*: *([0-9]+)x([0-9]+).*/\2/p')"
+  got_d="$(echo "$density" | grep -i 'physical density' | head -1 | sed -nE 's/.*: *([0-9]+).*/\1/p')"
+
+  if [ "$got_w" = "$E2E_EXPECT_WIDTH" ] && [ "$got_h" = "$E2E_EXPECT_HEIGHT" ] \
+     && [ "$got_d" = "$E2E_EXPECT_DENSITY" ]; then
+    echo "Viewport OK: ${got_w}x${got_h} @ ${got_d}dpi "\
+"($(python3 -c "print(f'{${got_w}/(${got_d}/160):.0f}x{${got_h}/(${got_d}/160):.0f}')") logical)."
+    return 0
+  fi
+
+  echo "::error::emulator viewport is ${got_w}x${got_h} @ ${got_d}dpi, but the E2E suite expects ${E2E_EXPECT_WIDTH}x${E2E_EXPECT_HEIGHT} @ ${E2E_EXPECT_DENSITY}dpi."
+  echo "::error::A viewport mismatch makes form fields scroll out of view and cards never render, which surfaces as bogus app failures (a missed tap -> \"The IME never attached to the field\", or a timeout waiting for a card)."
+  echo "::error::Fix: run tool/ci_emulator_config.sh against the AVD, or export E2E_EXPECT_WIDTH/HEIGHT/DENSITY to match the screen the suite was written for."
+  return 1
+}
+
 # Boots one qemu and waits for it to report boot_completed. Returns 0 on
 # success. Split out so restart_emulator can retry a transient boot failure.
 _launch_and_wait() { # avd_name emulator_bin
@@ -133,6 +212,9 @@ _launch_and_wait() { # avd_name emulator_bin
   for _ in $(seq 1 "$boot_tries"); do
     if device_ok && [ "$(adb shell getprop sys.boot_completed 2>/dev/null | tr -d '\r')" = "1" ]; then
       echo "Emulator restarted and booted."
+      if [ "${E2E_SKIP_VIEWPORT_CHECK:-0}" != "1" ]; then
+        assert_viewport || return 2
+      fi
       return 0
     fi
     sleep 2
@@ -186,8 +268,17 @@ restart_emulator() {
   # holds port 5554, and giving up there skipped every remaining file.
   local attempt
   for attempt in 1 2; do
-    if _launch_and_wait "$avd_name" "$emulator_bin"; then
+    _launch_and_wait "$avd_name" "$emulator_bin"
+    local rc=$?
+    if [ "$rc" -eq 0 ]; then
       return 0
+    fi
+    if [ "$rc" -eq 2 ]; then
+      # The viewport is wrong. Retrying the boot cannot fix it (the screen
+      # comes from the AVD config), and every file would fail the same way,
+      # so stop instead of burning the rest of the run.
+      echo "Emulator booted but the viewport is wrong — aborting the suite."
+      return 2
     fi
     echo "Emulator boot attempt $attempt failed."
     adb -s emulator-5554 emu kill 2>/dev/null || true
@@ -377,6 +468,25 @@ PASS_COUNT=0
 FAIL_COUNT=0
 SKIP_COUNT=0
 FIRST_FILE=1
+
+# The first file runs on the emulator that was already up when this script
+# started (the CI action boots it; locally the developer's own emulator is
+# running). Every later file gets a fresh qemu, and `_launch_and_wait`
+# asserts the viewport after each of those boots — so the FIRST file needs
+# its own check here, or a wrong screen would only be caught from the
+# second file onwards.
+#
+# A mismatch aborts the whole run: every file would fail the same way, and
+# the failures look like app bugs (a missed tap -> "The IME never attached
+# to the field", or a timeout waiting for a card that never rendered). One
+# clear line here beats 14 mysterious ones.
+if [ "${E2E_SKIP_VIEWPORT_CHECK:-0}" != "1" ]; then
+  if ! assert_viewport; then
+    echo "ERROR: aborting the suite — the emulator viewport is not the one the E2E suite was written for."
+    exit 2
+  fi
+fi
+
 for f in $TEST_FILES; do
   name=$(basename "$f" .dart)
   if [ "$EMULATOR_DEAD" = "1" ]; then
@@ -395,10 +505,18 @@ for f in $TEST_FILES; do
   # guards against does not occur — and where restarting would destroy the
   # developer's own booted AVD and its login session.
   if [ "$FIRST_FILE" = "0" ] && [ "${E2E_NO_RESTART:-0}" != "1" ]; then
-    if ! restart_emulator; then
+    restart_emulator
+    restart_rc=$?
+    if [ "$restart_rc" -ne 0 ]; then
+      FLUTTER_EXIT=1
+      if [ "$restart_rc" -eq 2 ]; then
+        # The viewport is wrong: every remaining file would fail the same
+        # way. Stop with one clear message instead of 14 mysterious ones.
+        echo "ERROR: aborting the suite — the emulator viewport is not the one the E2E suite was written for."
+        exit 2
+      fi
       EMULATOR_DEAD=1
       DEAD_SINCE="$name"
-      FLUTTER_EXIT=1
       SKIP_COUNT=$((SKIP_COUNT + 1))
       echo "FAIL: $name (emulator restart failed — treating emulator as dead; remaining files will be skipped fast)."
       continue

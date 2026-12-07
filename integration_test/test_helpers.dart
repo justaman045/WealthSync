@@ -497,15 +497,24 @@ Future<void> tapUntilMarker(
 }
 
 /// Bounded scroll: drags the on-screen (active) scrollable until [finder] is
-/// actually on-screen. Uses `ensureVisible` (which reveals the target within
-/// its ancestor scrollable) and falls back to manual drags FROM THE SCREEN
-/// CENTER — not `Scrollable.first`, which can resolve to an inactive tab's
-/// `IgnorePointer`-wrapped scrollable in the page stack. Returns true once
-/// [finder] is visible on screen.
+/// actually on-screen. Returns true once [finder] is visible on screen.
+///
+/// The drag FOLLOWS the target: a target BELOW the fold is reached by
+/// scrolling down the page (drag the content up), a target ABOVE the fold by
+/// scrolling up (drag the content down). The helper used to always drag the
+/// content up, so it could never bring back a target that had scrolled past
+/// the top — which is exactly what happens when an earlier step scrolls the
+/// form down (the Add-Transaction test taps the Category chip first, and the
+/// Amount row sits above it).
+///
+/// `tester.ensureVisible` is used as a fallback rather than as the primary
+/// mechanism: it aligns the target to the LEADING edge of its scrollable,
+/// which on a short screen puts it under the app bar — outside the safe band
+/// this helper checks — so it could report "not visible" for a target that
+/// was technically on screen.
 Future<bool> scrollUntilVisible(
   WidgetTester tester,
   Finder finder, {
-  Offset scrollOffset = const Offset(0, -250),
   int maxDrags = 20,
   double margin = 24,
 }) async {
@@ -523,6 +532,15 @@ Future<bool> scrollUntilVisible(
     }
   }
 
+  Rect? targetRect() {
+    if (finder.evaluate().isEmpty) return null;
+    try {
+      return tester.getRect(finder.first);
+    } catch (_) {
+      return null;
+    }
+  }
+
   Offset dragStart() {
     final size = tester.view.physicalSize / tester.view.devicePixelRatio;
     return Offset(size.width / 2, size.height / 2);
@@ -531,12 +549,32 @@ Future<bool> scrollUntilVisible(
   for (var i = 0; i < maxDrags; i++) {
     await pumpReal(tester);
     if (onScreen()) return true;
+    final rect = targetRect();
+    if (rect == null) {
+      // The target is not built yet (a lazy sliver). Scroll DOWN the page to
+      // build it — that is the only direction that can reveal more content.
+      try {
+        await tester.dragFrom(dragStart(), const Offset(0, -250));
+      } catch (_) {}
+      await pumpReal(tester);
+      continue;
+    }
+    // Above the safe band -> scroll UP the page (drag the content DOWN).
+    // Below it (or anywhere else) -> scroll DOWN the page (drag the content
+    // UP), which is also the only direction that reveals more content.
+    final above = rect.center.dy < margin;
+    final offset = above ? const Offset(0, 250) : const Offset(0, -250);
+    try {
+      await tester.dragFrom(dragStart(), offset);
+    } catch (_) {}
+    await pumpReal(tester);
+  }
+
+  // Last resort: let Flutter's own scroll machinery try, then re-check.
+  if (finder.evaluate().isNotEmpty) {
     try {
       await tester.ensureVisible(finder.first);
     } catch (_) {}
-    await pumpReal(tester);
-    if (onScreen()) return true;
-    await tester.dragFrom(dragStart(), scrollOffset);
     await pumpReal(tester);
   }
   return onScreen();
