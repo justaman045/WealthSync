@@ -6,8 +6,10 @@ import 'package:flutter/foundation.dart';
 import 'package:money_control/Platform/permission_platform.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 import 'package:money_control/Repositories/category_rules_repository.dart';
+import 'package:money_control/Models/transaction.dart';
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:money_control/Utils/wealth_math.dart';
 
 class SmsTransaction {
   final String sender;
@@ -67,6 +69,29 @@ class SmsService {
     await loadCorrectionCache();
     if (!_historyLoaded) await buildHistoryCache();
     return _getCategoryStatic(merchant, '', _currentRules);
+  }
+
+  /// The categories of [rows] that must trigger a budget check after an
+  /// import.
+  ///
+  /// Only expenses count: a credit is money coming IN and can never push a
+  /// category over its *spending* budget.
+  ///
+  /// [SmsTransaction.amount] is UNSIGNED — the direction lives in `isDebit`
+  /// and is only applied to the sign at write time. Filtering on
+  /// `amount < 0` therefore never selected a row, and the budget alert could
+  /// never fire on a bulk SMS import.
+  ///
+  /// The category is canonicalised to the same display name the budget
+  /// document id uses, so the check actually finds the budget.
+  static Set<String> budgetCategoriesFor(Iterable<SmsTransaction> rows) {
+    final out = <String>{};
+    for (final row in rows) {
+      if (!row.isDebit) continue;
+      final category = titleCaseCategory(row.category);
+      if (category.isNotEmpty) out.add(category);
+    }
+    return out;
   }
 
   // Merchant → category learned from past Firestore transactions
@@ -377,7 +402,7 @@ class SmsService {
         final category = data['category'] as String?;
         final recipientName = data['recipientName'] as String?;
         if (category == null || category.isEmpty) continue;
-        if (recipientName == null || recipientName.isEmpty || recipientName == 'Unknown' || recipientName == 'External' || recipientName == 'Self') continue;
+        if (recipientName == null || recipientName.isEmpty || recipientName == 'Unknown' || recipientName == kExternalCounterparty || recipientName == 'Self') continue;
         if (category == 'Income' || category == 'Refund' || category == 'Transfer' || category == 'Loan/EMI' || category == 'Salary') continue;
         final key = recipientName.toLowerCase().trim();
         frequency[key] ??= {};

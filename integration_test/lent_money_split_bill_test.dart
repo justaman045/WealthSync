@@ -38,12 +38,9 @@ void main() {
       find.text(AppStrings.lentToFriend),
     );
 
-    await tester.enterText(find.widgetWithText(TextField, '0.00'), '2000');
+    await enterTextInField(tester, find.widgetWithText(TextField, '0.00'), '2000');
     await pumpReal(tester);
-    await tester.enterText(
-      find.widgetWithText(TextField, "Friend's Name"),
-      friendA,
-    );
+    await enterTextInField(tester, find.widgetWithText(TextField, "Friend's Name"), friendA);
     await pumpReal(tester);
 
     FocusManager.instance.primaryFocus?.unfocus();
@@ -61,16 +58,13 @@ void main() {
 
     final p1 = uniqueName('Ravi');
     final p2 = uniqueName('Neha');
-    await tester.enterText(
-      find.widgetWithText(TextField, '0.00').first,
-      '300',
-    );
+    await enterTextInField(tester, find.widgetWithText(TextField, '0.00').first, '300');
     await pumpReal(tester);
 
     final nameFields = find.widgetWithText(TextField, 'Name');
-    await tester.enterText(nameFields.at(0), p1);
+    await enterTextInField(tester, nameFields.at(0), p1);
     await pumpReal(tester);
-    await tester.enterText(nameFields.at(1), p2);
+    await enterTextInField(tester, nameFields.at(1), p2);
     await pumpReal(tester);
 
     FocusManager.instance.primaryFocus?.unfocus();

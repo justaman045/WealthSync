@@ -7,6 +7,7 @@ import 'package:money_control/Components/colors.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
 import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Utils/responsive.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 
 class AnalyticsTrendsScreen extends StatefulWidget {
   const AnalyticsTrendsScreen({super.key});
@@ -42,7 +43,12 @@ class _AnalyticsTrendsScreenState extends State<AnalyticsTrendsScreen> {
 
   // Helpers to get data
   List<TransactionModel> get _expenses {
-    return _controller.transactions.where((tx) => tx.senderId == uid).toList();
+    // `isExpenseForUser` is the one resolver: a row the user is on BOTH sides
+    // of (a self-transfer) is not spending, so it must not be charted as an
+    // expense. `senderId == uid` alone counted it.
+    return _controller.transactions
+        .where((tx) => isExpenseForUser(tx, uid))
+        .toList();
   }
 
   List<String> get _categories {
@@ -68,7 +74,7 @@ class _AnalyticsTrendsScreenState extends State<AnalyticsTrendsScreen> {
     for (var tx in expenses) {
       if (cat == "All Categories" || tx.category == cat) {
         final key = tx.date.year * 100 + tx.date.month;
-        monthlySum[key] = (monthlySum[key] ?? 0) + tx.amount.abs();
+        monthlySum[key] = (monthlySum[key] ?? 0) + tx.netExpense;
       }
     }
 
@@ -120,7 +126,9 @@ class _AnalyticsTrendsScreenState extends State<AnalyticsTrendsScreen> {
     for (var tx in expenses) {
       if (cat == "All Categories" || tx.category == cat) {
         final key = tx.date.year * 100 + tx.date.month;
-        monthlySum[key] = (monthlySum[key] ?? 0) + tx.amount.abs();
+        // Same measure as the chart above — the two must agree, or the axis
+        // labels sit on a different scale from the bars.
+        monthlySum[key] = (monthlySum[key] ?? 0) + tx.netExpense;
       }
     }
     final sortedKeys = monthlySum.keys.toList()..sort();

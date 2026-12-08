@@ -29,6 +29,8 @@ class _ImportScreenState extends State<ImportScreen> {
   String? _merchantColumn;
 
   String? _typeColumn;  String? _categoryColumn;
+  String? _taxColumn;
+  String? _currencyColumn;
 
   Future<void> _pickFile() async {
     if (mounted) setState(() => _isLoading = true);
@@ -41,73 +43,31 @@ class _ImportScreenState extends State<ImportScreen> {
         // Assume first row is headers
         _headers = data[0].map((e) => e.toString()).toList();
 
-        // Auto-detect columns (fuzzy match)
-        _dateColumn = _findSimilarHeader(['date', 'time', 'timestamp']);
-        _amountColumn = _findSimilarHeader([
-          'amount',
-          'cost',
-          'value',
-          'price',
-          'spending',
-        ]);
-        _noteColumn = _findSimilarHeader([
-          'description',
-          'note',
-          'details',
-          'memo',
-        ]);
-        _merchantColumn = _findSimilarHeader([
-          'merchant',
-          'vendor',
-          'payee',
-          'recipient',
-          'name',
-          'company',
-        ]);
-        _categoryColumn = _findSimilarHeader(['category', 'tag']);
+        // Auto-detect columns (fuzzy match). A column can only be mapped to
+        // ONE field — see ImportService.detectColumns.
+        final detected = ImportService.detectColumns(_headers);
+        String? headerOf(String field) {
+          final index = detected[field];
+          if (index == null) return null;
+          return _headers[index];
+        }
+
+        _dateColumn = headerOf('date');
+        _amountColumn = headerOf('amount');
+        _noteColumn = headerOf('note');
+        _merchantColumn = headerOf('merchant');
+        _categoryColumn = headerOf('category');
+        // Tax and currency are optional but the app's own CSV export carries
+        // both, so a re-import must not silently drop them.
+        _taxColumn = headerOf('tax');
+        _currencyColumn = headerOf('currency');
         // Direction lives in its own column on most bank/card exports, and
         // those exports keep expenses positive — so this column decides the
         // sign that the amount column no longer carries.
-        _typeColumn = _findDirectionHeader();
+        _typeColumn = headerOf('type');
       });
     }
     if (mounted) setState(() => _isLoading = false);
-  }
-
-  String? _findSimilarHeader(List<String> keywords) {
-    for (var header in _headers) {
-      if (keywords.any((k) => header.toLowerCase().contains(k))) {
-        return header;
-      }
-    }
-    return null;
-  }
-
-  /// Matches a direction column without the substring hazards of
-  /// [keywords]-style matching — "Address" contains "dr", which would map the
-  /// address column as a direction column.
-  String? _findDirectionHeader() {
-    const exact = {
-      'dr',
-      'cr',
-      'debit',
-      'credit',
-      'withdrawal',
-      'deposit',
-      'direction',
-      'transaction type',
-      'txn type',
-      'type',
-    };
-    for (var header in _headers) {
-      final h = header.toLowerCase().trim();
-      if (exact.contains(h)) return header;
-    }
-    for (var header in _headers) {
-      final h = header.toLowerCase();
-      if (h.contains('dr/cr') || h.contains('debit/credit')) return header;
-    }
-    return null;
   }
 
   Future<void> _importData() async {
@@ -122,17 +82,22 @@ class _ImportScreenState extends State<ImportScreen> {
     setState(() => _isLoading = true);
 
     try {
-      final headerMap = {
+      // Only mapped columns are listed. An unmapped column used to be stored
+      // as the index -1, which passed the "index < row.length" guard and made
+      // the parser read row[-1] — every row of a statement without a
+      // note/merchant/category/type column was then dropped as unreadable.
+      final headerMap = <String, int>{
         'date': _headers.indexOf(_dateColumn!),
         'amount': _headers.indexOf(_amountColumn!),
-        'note': _noteColumn != null ? _headers.indexOf(_noteColumn!) : -1,
-        'merchant': _merchantColumn != null
-            ? _headers.indexOf(_merchantColumn!)
-            : -1,
-        'category': _categoryColumn != null
-            ? _headers.indexOf(_categoryColumn!)
-            : -1,
-        'type': _typeColumn != null ? _headers.indexOf(_typeColumn!) : -1,
+        if (_noteColumn != null) 'note': _headers.indexOf(_noteColumn!),
+        if (_merchantColumn != null)
+          'merchant': _headers.indexOf(_merchantColumn!),
+        if (_categoryColumn != null)
+          'category': _headers.indexOf(_categoryColumn!),
+        if (_typeColumn != null) 'type': _headers.indexOf(_typeColumn!),
+        if (_taxColumn != null) 'tax': _headers.indexOf(_taxColumn!),
+        if (_currencyColumn != null)
+          'currency': _headers.indexOf(_currencyColumn!),
       };
 
       final userId = FirebaseAuth.instance.currentUser?.uid;

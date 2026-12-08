@@ -7,6 +7,7 @@ import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Repositories/challenge_repository.dart';
 import 'package:money_control/Services/cache_service.dart';
 import 'package:money_control/Services/error_handler.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 
 class ChallengesController extends GetxController {
@@ -75,8 +76,8 @@ class ChallengesController extends GetxController {
       final cat = challenge.trackedCategory;
       if (cat == null) return 0;
       final spent = relevant
-          .where((tx) => tx.senderId == uid && tx.category == cat)
-          .fold(0.0, (s, tx) => s + tx.amount.abs());
+          .where((tx) => isExpenseForUser(tx, uid) && tx.category == cat)
+          .fold(0.0, (s, tx) => s + tx.netExpense);
       return spent;
     }
 
@@ -87,17 +88,24 @@ class ChallengesController extends GetxController {
     // money coming back or a liability disbursement. Counting them as income
     // inflates progress and lets a challenge complete on money that was never
     // earned (issue 8). The same shape rules as the rest of the app:
-    // recipientId == uid, positive amount, not a non-income category.
+    // paid TO the user, positive amount, not a non-income category.
+    //
+    // `isIncomeForUser` / `isExpenseForUser` are the one resolver: a
+    // self-transfer is neither income nor spending, so it cannot complete a
+    // savings challenge. The old `recipientId == uid` / `senderId == uid`
+    // checks counted it as BOTH.
     double income = 0;
     double expenses = 0;
     for (final tx in relevant) {
-      if (tx.recipientId == uid &&
+      if (isIncomeForUser(tx, uid) &&
           tx.amount > 0 &&
           !isNonIncomeCategory(tx.category)) {
-        income += tx.amount;
+        // `netIncome`: the TDS withheld at source never landed.
+        income += tx.netIncome;
       }
-      if (tx.senderId == uid && tx.amount < 0) {
-        expenses += tx.amount.abs();
+      if (isExpenseForUser(tx, uid) && tx.amount < 0) {
+        // `netExpense`: the tax charged on the purchase left the account too.
+        expenses += tx.netExpense;
       }
     }
     return (income - expenses).clamp(0, double.infinity);

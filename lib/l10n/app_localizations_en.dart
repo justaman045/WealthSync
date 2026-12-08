@@ -1071,6 +1071,19 @@ class AppLocalizationsEn extends AppLocalizations {
       'Enter the amount shown by your bank app';
 
   @override
+  String get creditCardErrorBalance => 'Enter a valid outstanding balance';
+
+  @override
+  String get creditCardErrorLimit => 'Enter a credit limit greater than zero';
+
+  @override
+  String get creditCardErrorName => 'Enter the card name';
+
+  @override
+  String get creditCardErrorSaveFailed =>
+      'Could not save. Check your connection and try again.';
+
+  @override
   String get creditCardSpentBalance => 'Spent';
 
   @override

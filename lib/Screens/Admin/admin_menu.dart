@@ -59,6 +59,7 @@ class _AdminMenuState extends State<AdminMenu> {
       }
     }
 
+    if (!mounted) return;
     setState(() => _isImporting = true);
     try {
       final count = await BackgroundWorker.triggerSmsImport(days: 7);

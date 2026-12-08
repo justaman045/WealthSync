@@ -254,6 +254,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                           // Editable fields
                           _buildGlassTextField(
                             label: "First Name",
+                            fieldKey: const ValueKey('edit_profile_first_name'),
                             controller: _firstNameController,
                             isDark: isDark,
                             validator: (value) {
@@ -265,6 +266,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                           ),
                           _buildGlassTextField(
                             label: "Last Name",
+                            fieldKey: const ValueKey('edit_profile_last_name'),
                             controller: _lastNameController,
                             isDark: isDark,
                             validator: (value) {
@@ -274,6 +276,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                             },
                           ),
                           _buildDatePickerField(
+                            key: const ValueKey('edit_profile_dob'),
                             label: "Date of Birth",
                             selectedDate: _dob,
                             isDark: isDark,
@@ -312,7 +315,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                                   );
                                 },
                               );
-                              if (picked != null) {
+                              if (picked != null && mounted) {
                                 setState(() => _dob = picked);
                               }
                             },
@@ -335,12 +338,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                           _buildGenderPicker(isDark: isDark),
                           _buildGlassTextField(
                             label: "Email",
+                            fieldKey: const ValueKey('edit_profile_email'),
                             value: user?.email ?? '',
                             enabled: false,
                             isDark: isDark,
                           ),
                           _buildGlassTextField(
                             label: "Phone Number",
+                            fieldKey: const ValueKey('edit_profile_phone'),
                             controller: _phoneController,
                             isDark: isDark,
                             validator: (value) {
@@ -354,6 +359,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
                           ),
                           _buildGlassTextField(
                             label: "Address",
+                            fieldKey: const ValueKey('edit_profile_address'),
                             controller: _addressController,
                             isDark: isDark,
                             validator: (value) {
@@ -451,6 +457,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
 
   Widget _buildGlassTextField({
     required String label,
+    Key? fieldKey,
     TextEditingController? controller,
     String? value,
     bool enabled = true,
@@ -478,6 +485,7 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
             ),
           ),
           child: TextFormField(
+            key: fieldKey,
             controller: controller,
             enabled: enabled,
             onChanged: controller == null
@@ -565,12 +573,14 @@ class _EditProfileScreenState extends State<EditProfileScreen> {
   }
 
   Widget _buildDatePickerField({
+    Key? key,
     required String label,
     required DateTime? selectedDate,
     required VoidCallback onTap,
     bool isDark = true,
   }) {
     return Column(
+      key: key,
       crossAxisAlignment: CrossAxisAlignment.start,
       children: [
         Text(

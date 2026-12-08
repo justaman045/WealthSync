@@ -20,6 +20,12 @@ void main() {
     // requiring it unconditionally hung the test on the full timeout. Assert the
     // paywall for whichever are present and skip the hidden ones — the gate can
     // only be tested where it exists.
+    //
+    // `forecast` is hidden in the live app_config today. Enable it here so the
+    // forecast paywall gate is genuinely verified rather than skipped away.
+    for (final flag in const ['recurring', 'lent_money', 'forecast', 'goals']) {
+      await enableFeatureForTest(tester, flag);
+    }
     var gatedChecked = 0;
     for (final icon in <IconData>[
       Icons.event_repeat, // Subscriptions (recurring payments)
@@ -36,6 +42,13 @@ void main() {
       gatedChecked,
       greaterThan(0),
       reason: 'no Pro-gated AppBar shortcut was present to verify',
+    );
+    // Every shortcut above is enabled explicitly, so all four gates must have
+    // been checked — a skip here means a gate went untested.
+    expect(
+      gatedChecked,
+      equals(4),
+      reason: 'a Pro-gated AppBar shortcut was missing, so its paywall went untested',
     );
 
     // ── 2. QR FAB is Pro-gated too ──────────────────────────────────────────

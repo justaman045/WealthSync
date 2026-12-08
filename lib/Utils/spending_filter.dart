@@ -1,4 +1,5 @@
 import 'package:money_control/Models/transaction.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 
 /// A month's expenses split into the three buckets the AI daily limit cares
@@ -37,26 +38,44 @@ class MonthlyExpenseSplit {
 ///
 /// Expenses carry `senderId == uid` (income carries `recipientId == uid`), so
 /// this also excludes income without inspecting the amount sign.
-bool _isExpenseInMonth(TransactionModel tx, String uid, DateTime month) =>
-    tx.senderId == uid &&
+/// `isExpenseForUser` is the one resolver: a self-transfer (the user is BOTH
+/// sender and recipient) is not spending, so it is excluded too.
+///
+/// A row dated in the future is SCHEDULED spending, not money already spent.
+/// The daily limit card excludes those rows, so this must exclude them too —
+/// otherwise the card said "₹2,000 · 1 item" and the screen it opened listed
+/// 2 items totalling ₹7,000.
+bool _isExpenseInMonth(
+  TransactionModel tx,
+  String uid,
+  DateTime month,
+  DateTime now,
+) =>
+    isExpenseForUser(tx, uid) &&
     tx.date.year == month.year &&
-    tx.date.month == month.month;
+    tx.date.month == month.month &&
+    tx.date.isBefore(now);
 
 /// Splits [all] into the discretionary, fixed and ignored expenses paid by
 /// [uid] during [month], each sorted newest first. The three lists partition
 /// every expense of that month — together they account for all of the user's
 /// spending.
+///
+/// [now] bounds the window: rows dated after it are scheduled spending and are
+/// excluded, exactly as the daily limit card excludes them.
 MonthlyExpenseSplit splitMonthlyExpenses(
   List<TransactionModel> all, {
   required String uid,
   required DateTime month,
   Map<String, String> treatmentOverrides = const {},
+  DateTime? now,
 }) {
+  final ref = now ?? DateTime.now();
   final discretionary = <TransactionModel>[];
   final fixed = <TransactionModel>[];
   final ignored = <TransactionModel>[];
   for (final tx in all) {
-    if (!_isExpenseInMonth(tx, uid, month)) continue;
+    if (!_isExpenseInMonth(tx, uid, month, ref)) continue;
     switch (resolveDailyLimitRole(
       tx.category,
       treatmentOverrides: treatmentOverrides,

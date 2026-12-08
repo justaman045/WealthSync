@@ -38,7 +38,7 @@ void main() {
 
     // 6. Test Case A: Search by Name "Freelance"
     debugPrint("Testing Search by Name...");
-    await tester.enterText(searchField, 'Freelance');
+    await enterTextInField(tester, searchField, 'Freelance');
     await pumpAndSettleSafe(tester);
 
     expect(
@@ -47,23 +47,23 @@ void main() {
     );
 
     // Clear Search
-    await tester.enterText(searchField, '');
+    await enterTextInField(tester, searchField, '');
     await pumpAndSettleSafe(tester);
 
     // 7. Test Case B: Search by Amount "500"
     debugPrint("Testing Search by Amount...");
-    await tester.enterText(searchField, '500');
+    await enterTextInField(tester, searchField, '500');
     await pumpAndSettleSafe(tester);
 
     expect(find.textContaining('500'), findsWidgets);
 
     // Clear Search
-    await tester.enterText(searchField, '');
+    await enterTextInField(tester, searchField, '');
     await pumpAndSettleSafe(tester);
 
     // 8. Test Case C: Search by Category "Salary"
     debugPrint("Testing Search by Category...");
-    await tester.enterText(searchField, 'Salary');
+    await enterTextInField(tester, searchField, 'Salary');
     await pumpAndSettleSafe(tester);
 
     expect(find.text('Salary'), findsWidgets);

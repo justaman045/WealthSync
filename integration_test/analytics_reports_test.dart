@@ -14,18 +14,26 @@ void main() {
 
     // Seed one expense + one income so the trend chart and pie chart render
     // (both are data-dependent and hidden when the period has no transactions).
+    final expenseName = uniqueName('Ana');
+    final incomeName = uniqueName('Ana');
     await createTransaction(
       tester,
       receive: false,
-      name: uniqueName('Ana'),
+      name: expenseName,
       amount: '500',
     );
     await createTransaction(
       tester,
       receive: true,
-      name: uniqueName('Ana'),
+      name: incomeName,
       amount: '1200',
     );
+
+    // The write is not instant: the CI link once delivered two consecutive
+    // writes 105 seconds apart. Navigating to Analytics before both rows have
+    // arrived means the screen renders from a partial snapshot — the pie chart
+    // stays hidden because the expense is missing. Wait for the data first.
+    await waitForTransactionsVisible(tester, [expenseName, incomeName]);
 
     // ── 1. Analytics & Reports tab ──────────────────────────────────────────
     await tapNavTab(

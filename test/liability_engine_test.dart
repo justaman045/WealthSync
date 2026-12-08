@@ -60,6 +60,63 @@ void main() {
     });
   });
 
+  group('validateCreditCardInput()', () {
+    test('accepts a complete entry', () {
+      expect(
+        validateCreditCardInput(
+          name: 'HDFC Card',
+          limit: 50000,
+          balance: 25000,
+        ),
+        isNull,
+      );
+    });
+
+    test('rejects an empty name', () {
+      expect(
+        validateCreditCardInput(name: '   ', limit: 50000, balance: 25000),
+        CreditCardEntryError.missingName,
+      );
+    });
+
+    // The sheet used to close as if the card had been created while nothing
+    // was written: an entry without a limit was rejected by the save callback
+    // and silently dropped. The reason is now surfaced, so the validation has
+    // to name the missing limit.
+    test('rejects a zero or negative limit', () {
+      expect(
+        validateCreditCardInput(name: 'HDFC Card', limit: 0, balance: 25000),
+        CreditCardEntryError.missingLimit,
+      );
+      expect(
+        validateCreditCardInput(
+          name: 'HDFC Card',
+          limit: -100,
+          balance: 25000,
+        ),
+        CreditCardEntryError.missingLimit,
+      );
+    });
+
+    test('rejects a negative balance', () {
+      expect(
+        validateCreditCardInput(
+          name: 'HDFC Card',
+          limit: 50000,
+          balance: -1,
+        ),
+        CreditCardEntryError.invalidBalance,
+      );
+    });
+
+    test('a zero balance is valid (an unused card)', () {
+      expect(
+        validateCreditCardInput(name: 'HDFC Card', limit: 50000, balance: 0),
+        isNull,
+      );
+    });
+  });
+
   group('recalculateLiability() simple / interest-free', () {
     test('linear reduction from payments', () {
       final result = recalculateLiability(
@@ -253,6 +310,96 @@ void main() {
         ),
       ];
       expect(totalLiabilityOutstanding(payments), 60000);
+    });
+  });
+
+  group('principalAmountPaid()', () {
+    test('is the principal minus what is still owed', () {
+      expect(principalAmountPaid(100000, 40000), 60000);
+    });
+
+    test('never goes negative when the balance grew (carry-forward)', () {
+      // A carried-forward shortfall can push the outstanding above the
+      // original principal. The repaid share is then zero, never negative.
+      expect(principalAmountPaid(100000, 120000), 0);
+    });
+
+    test('is the whole principal once it is paid off', () {
+      expect(principalAmountPaid(100000, 0), 100000);
+    });
+  });
+
+  group('compoundInterestProjection()', () {
+    test('compounds annually like a bank FD', () {
+      // 100000 at 7% for 1 year → 107000.
+      expect(
+        compoundInterestProjection(
+          principal: 100000,
+          annualRatePercent: 7,
+          years: 1,
+        ),
+        closeTo(107000, 0.01),
+      );
+    });
+
+    test('compounds over several years', () {
+      // 100000 at 10% for 2 years → 121000.
+      expect(
+        compoundInterestProjection(
+          principal: 100000,
+          annualRatePercent: 10,
+          years: 2,
+        ),
+        closeTo(121000, 0.01),
+      );
+    });
+
+    test('a zero rate returns the principal unchanged', () {
+      expect(
+        compoundInterestProjection(
+          principal: 100000,
+          annualRatePercent: 0,
+          years: 5,
+        ),
+        100000,
+      );
+    });
+
+    test('a zero horizon or a zero principal returns the principal', () {
+      expect(
+        compoundInterestProjection(
+          principal: 100000,
+          annualRatePercent: 7,
+          years: 0,
+        ),
+        100000,
+      );
+      expect(
+        compoundInterestProjection(
+          principal: 0,
+          annualRatePercent: 7,
+          years: 5,
+        ),
+        0,
+      );
+    });
+  });
+
+  group('creditCardMonthlyInterest()', () {
+    test('is the APR spread over twelve months', () {
+      // 100000 at 36% APR → 3000 a month.
+      expect(
+        creditCardMonthlyInterest(outstanding: 100000, aprPercent: 36),
+        closeTo(3000, 0.01),
+      );
+    });
+
+    test('a zero balance or a zero APR costs nothing', () {
+      expect(creditCardMonthlyInterest(outstanding: 0, aprPercent: 36), 0);
+      expect(
+        creditCardMonthlyInterest(outstanding: 100000, aprPercent: 0),
+        0,
+      );
     });
   });
 }

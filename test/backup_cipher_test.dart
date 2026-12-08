@@ -62,15 +62,21 @@ void main() {
   });
 
   test('a missing key makes seal report failure instead of throwing', () async {
-    // No keystore in the test host: the caller writes plaintext rather than
-    // losing the backup entirely.
-    BackupCipher.resetForTest();
+    // The keystore is forced unavailable, not merely absent: a CI host with
+    // libsecret installed would otherwise have a key and this test would pass
+    // for the wrong reason.
+    //
+    // The policy is FAIL CLOSED: the caller refuses the plaintext write and
+    // keeps the previous (sealed) copy. It must never fall back to writing
+    // the user's financial history in the clear.
+    BackupCipher.setKeyUnavailableForTest(true);
     final sealed = await BackupCipher.seal('[]');
     expect(sealed, isNull);
     // And reading a sealed payload without the key is "no backup", not a crash.
+    BackupCipher.setKeyUnavailableForTest(false);
     BackupCipher.useKeyForTest(key);
     final withKey = (await BackupCipher.seal('[]'))!;
-    BackupCipher.resetForTest();
+    BackupCipher.setKeyUnavailableForTest(true);
     expect(await BackupCipher.open(withKey), isNull);
   });
 }

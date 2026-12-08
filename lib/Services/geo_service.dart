@@ -938,13 +938,28 @@ class GeoService {
       // for nothing.
       if (kIsWeb) return _baseline();
 
+      // Location services off: there is no position to obtain, so do not ask
+      // for the permission either. A permission prompt the app cannot use is
+      // a dead end for the user — and it is MODAL, so whatever screen
+      // triggered it shows nothing until the user answers.
+      if (!await Geolocator.isLocationServiceEnabled()) return _baseline();
+
       LocationPermission perm = await Geolocator.checkPermission();
       if (perm == LocationPermission.denied) {
-        perm = await Geolocator.requestPermission();
+        // The runtime-permission prompt is MODAL: until the user answers it,
+        // this future never completes. The Wealth Builder awaits this lookup
+        // before it draws ANY content, so an unanswered prompt left the whole
+        // screen on its skeleton — and the user can leave the prompt open
+        // indefinitely (or never see it at all on an emulator). Bound the
+        // wait and fall back to the national baseline; if the user answers
+        // later, the next lookup finds the permission already granted.
+        perm = await Geolocator.requestPermission().timeout(
+          const Duration(seconds: 8),
+          onTimeout: () => LocationPermission.denied,
+        );
       }
       if (perm == LocationPermission.denied ||
           perm == LocationPermission.deniedForever) { return _baseline(); }
-      if (!await Geolocator.isLocationServiceEnabled()) { return _baseline(); }
 
       final position = await Geolocator.getCurrentPosition(
         locationSettings: const LocationSettings(
@@ -955,8 +970,13 @@ class GeoService {
 
       if (kIsWeb) return _baseline();
 
+      // The reverse geocode is a NETWORK call. Without a bound it can hang
+      // for as long as the provider takes to answer, and the Wealth Builder
+      // renders nothing until it does. Fall back to the baseline instead of
+      // leaving the user on a skeleton.
       final placemarks = await Geocoding()
-          .placemarkFromCoordinates(position.latitude, position.longitude);
+          .placemarkFromCoordinates(position.latitude, position.longitude)
+          .timeout(const Duration(seconds: 8));
       if (placemarks.isEmpty) return _baseline();
 
       final p = placemarks.first;
@@ -1058,6 +1078,50 @@ class GeoService {
         zoneName: 'Standard',
         zoneDescription: 'Location not detected — national median income used',
       );
+
+  /// The fallback used when no location could be determined: the national
+  /// median income.
+  ///
+  /// Public because a screen that waits for the location MUST have a way to
+  /// give up — a skeleton that never resolves is worse than a target derived
+  /// from the national baseline.
+  static GeoResult baseline() => _baseline();
+
+  /// Test seam: resolves a place to the income baseline the app would use.
+  ///
+  /// Exercises the whole resolution chain — the sub-locality keyword table,
+  /// the city table, the district table, the state table and the national
+  /// median fallback — plus the zone naming, without a device, a GPS fix or
+  /// a geocoding plugin.
+  ///
+  /// The lookup is a *salary baseline*: it sizes the wealth recommendations
+  /// when the user has no transaction history, so a wrong row silently
+  /// changes the advice a new user is given.
+  @visibleForTesting
+  static GeoResult resolveForTest({
+    required String city,
+    String subLocality = '',
+    String district = '',
+    String state = '',
+  }) {
+    final income = _lookupIncome(city, subLocality, district, state);
+    return GeoResult(
+      city: city.trim().isNotEmpty ? city.trim() : district.trim(),
+      subLocality: subLocality,
+      state: state,
+      baselineMonthlyIncome: income,
+      zoneName: _zoneName(income),
+      zoneDescription: _zoneDescription(income),
+    );
+  }
+
+  /// The national median used when nothing matches.
+  @visibleForTesting
+  static int get nationalMedianForTest => _nationalMedian;
+
+  /// The cache lifetime, in hours.
+  @visibleForTesting
+  static int get cacheTtlHoursForTest => _cacheTtlHours;
 }
 
 class GeoResult {

@@ -18,6 +18,7 @@ import 'package:money_control/Screens/settings.dart';
 import 'package:money_control/Screens/wealth_builder.dart';
 import 'package:money_control/Services/feature_flag_service.dart';
 import 'package:money_control/Services/performance_controller.dart';
+import 'package:money_control/Services/widget_action_queue.dart';
 import 'package:money_control/Utils/responsive.dart';
 
 class MainShell extends StatefulWidget {
@@ -48,6 +49,23 @@ class _MainShellState extends State<MainShell> {
   void initState() {
     super.initState();
     _kept.add(widget.initialName);
+    // The shell owns the frame, so a queued widget tap can be routed now.
+    // The AuthChecker used to publish this, but it is the Navigator's `home:`
+    // route and `Get.offAll` replaces it on the first sign-in — the flag was
+    // then cleared and never set again, leaving the home-widget shortcut (and
+    // its in-app preview) dead for the rest of the process.
+    //
+    // The matching "not ready" is NOT published here: this State is disposed
+    // whenever the shell is rebuilt (a sign-out replaces the route, but so
+    // does any other route swap), and a dispose that clears the flag can land
+    // AFTER the replacement shell's post-frame callback — leaving the flag
+    // false for the rest of the process, i.e. the shortcut dead again. The
+    // app-lifetime owner (`_RootAppState` in main.dart) clears it on a real
+    // sign-out, and the sign-out teardown resets the whole queue.
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      WidgetActionQueue.markReady(true);
+    });
   }
 
   Future<void> _select(String name) async {

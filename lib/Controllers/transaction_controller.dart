@@ -715,7 +715,9 @@ class TransactionController extends GetxController {
     if (isSend) {
       await BudgetService.checkBudgetExceeded(
         userId: email,
-        category: category,
+        // The transaction was stored under the canonical category, so the
+        // budget must be looked up under the same name.
+        category: canonicalCategory,
       );
     }
 

@@ -73,6 +73,16 @@ class _CreditCardDetailScreenState extends State<CreditCardDetailScreen> {
                 double.tryParse(values["Outstanding balance"] ?? '') ?? 0;
             final entersAvailable = values['balanceInputMode'] == 'available';
 
+            // The validation used to live here and simply `return`, so the
+            // sheet closed as if the card had been created while nothing was
+            // written. The sheet now stays open and shows the reason.
+            final error = validateCreditCardInput(
+              name: name,
+              limit: limit,
+              balance: enteredBalance,
+            );
+            if (error != null) return error;
+
             // Use the unified credit-card entry so limit / outstanding /
             // available balance stay mutually consistent (issue 17). Backward
             // compatible: existing records that only set outstanding keep
@@ -84,16 +94,15 @@ class _CreditCardDetailScreenState extends State<CreditCardDetailScreen> {
             );
             if (entry.isOverLimit) {
               // Over-limit entries are rejected (issue 18 validation).
-              return;
+              return CreditCardEntryError.invalidBalance;
             }
 
             final outstanding = entry.spentOrOutstanding;
             final availableBalance = entry.availableBalance;
-            if (name.isEmpty || limit <= 0 || enteredBalance < 0) {
-              return;
-            }
             final dueDate = dateValues["Payment due date (optional)"];
-            setState(() => _saving = true);
+            // The write does not need the host to be mounted; only the
+            // setState calls do. A guard here would be a SILENT rejection.
+            if (mounted) setState(() => _saving = true);
             try {
               final docData = {
                 'name': name,
@@ -110,6 +119,7 @@ class _CreditCardDetailScreenState extends State<CreditCardDetailScreen> {
                 await _col.add(docData);
               }
               await _syncTotal();
+              return null;
             } finally {
               if (mounted) setState(() => _saving = false);
             }
@@ -489,11 +499,29 @@ class _FieldDef {
   const _FieldDef(this.label, this.keyboardType);
 }
 
+/// The user-facing reason a credit-card entry was rejected.
+String _errorMessage(BuildContext context, CreditCardEntryError error) {
+  final l10n = AppLocalizations.of(context)!;
+  switch (error) {
+    case CreditCardEntryError.missingName:
+      return l10n.creditCardErrorName;
+    case CreditCardEntryError.missingLimit:
+      return l10n.creditCardErrorLimit;
+    case CreditCardEntryError.invalidBalance:
+      return l10n.creditCardErrorBalance;
+    case CreditCardEntryError.saveFailed:
+      return l10n.creditCardErrorSaveFailed;
+  }
+}
+
 class _AddSheet extends StatefulWidget {
   final String title;
   final List<_FieldDef> fields;
   final Map<String, dynamic>? existingData;
-  final Future<void> Function(
+
+  /// Saves the entry. Returns null on success, or the reason the entry was
+  /// rejected — the sheet then stays open and shows that reason.
+  final Future<CreditCardEntryError?> Function(
     Map<String, String> values,
     Map<String, DateTime?> dateValues,
   )
@@ -513,6 +541,7 @@ class _AddSheet extends StatefulWidget {
 class _AddSheetState extends State<_AddSheet> {
   bool _saving = false;
   bool _enterAvailableBalance = false;
+  CreditCardEntryError? _error;
   late final List<TextEditingController> _ctrls;
   final _dateValues = <String, DateTime?>{};
 
@@ -582,10 +611,27 @@ class _AddSheetState extends State<_AddSheet> {
           ? 'available'
           : 'spent';
     }
-    setState(() => _saving = true);
+    setState(() {
+      _saving = true;
+      _error = null;
+    });
     try {
-      await widget.onSave(values, _dateValues);
-      if (mounted) Navigator.pop(context);
+      final error = await widget.onSave(values, _dateValues);
+      if (!mounted) return;
+      // Only close when the entry was actually written. A rejected entry
+      // keeps the sheet open with the reason, so the user can fix it
+      // instead of watching the card silently disappear.
+      if (error != null) {
+        setState(() => _error = error);
+        return;
+      }
+      Navigator.pop(context);
+    } catch (e) {
+      // A FAILED write must be REPORTED: the sheet stays open with the
+      // reason instead of leaving a spinner running forever (which looks
+      // exactly like a dead Save button).
+      if (mounted) setState(() => _error = CreditCardEntryError.saveFailed);
+      return;
     } finally {
       if (mounted) setState(() => _saving = false);
     }
@@ -604,109 +650,133 @@ class _AddSheetState extends State<_AddSheet> {
           borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
         ),
         padding: EdgeInsets.all(24.w),
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Text(
-              widget.title,
-              style: AppType.titleMedium(
-                isDark ? Colors.white : AppColors.lightTextPrimary,
-              ),
-            ),
-            SizedBox(height: 16.h),
-            ...List.generate(widget.fields.length, (i) {
-              final f = widget.fields[i];
-              final isDate = f.keyboardType == TextInputType.datetime;
-              final isBalance = f.label == 'Outstanding balance';
-              return Padding(
-                padding: EdgeInsets.only(bottom: 12.h),
-                child: TextField(
-                  controller: _ctrls[i],
-                  keyboardType: isDate ? TextInputType.text : f.keyboardType,
-                  readOnly: isDate,
-                  onTap: isDate ? () => _pickDate(i) : null,
-                  inputFormatters: f.keyboardType == TextInputType.number
-                      ? [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))]
-                      : null,
-                  style: TextStyle(
-                    color: isDark ? Colors.white : AppColors.lightTextPrimary,
-                  ),
-                  decoration: InputDecoration(
-                    labelText: isBalance && _enterAvailableBalance
-                        ? AppLocalizations.of(
-                            context,
-                          )!.creditCardAvailableBalance
-                        : f.label,
-                    labelStyle: TextStyle(
-                      color: isDark
-                          ? Colors.white54
-                          : AppColors.lightTextSecondary,
-                    ),
-                    filled: true,
-                    fillColor: isDark
-                        ? Colors.white.withValues(alpha: 0.08)
-                        : Colors.black.withValues(alpha: 0.04),
-                    border: OutlineInputBorder(
-                      borderRadius: BorderRadius.circular(12.r),
-                      borderSide: BorderSide.none,
-                    ),
-                  ),
-                ),
-              );
-            }),
-            if (widget.fields.any((f) => f.label == 'Outstanding balance')) ...[
+        // SCROLLABLE + CONSTRAINED: the sheet's content (five fields plus the
+        // button) can be taller than the space left above the keyboard, so on
+        // a small screen the Column overflowed its box. The Save button was
+        // then laid out OUTSIDE the sheet, was not hit-testable, and the tap
+        // landed on the modal BARRIER — the sheet was dismissed and the entry
+        // was silently lost. See `Responsive.scrollableSheetBody`.
+        child: Responsive.scrollableSheetBody(
+          context,
+          Column(
+            mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
               Text(
-                AppLocalizations.of(context)!.creditCardBalanceInputHint,
-                style: TextStyle(
-                  color: isDark ? Colors.white60 : Colors.black54,
+                widget.title,
+                style: AppType.titleMedium(
+                  isDark ? Colors.white : AppColors.lightTextPrimary,
                 ),
               ),
-              const SizedBox(height: 8),
-              SegmentedButton<bool>(
-                segments: [
-                  ButtonSegment(
-                    value: false,
-                    label: Text(
-                      AppLocalizations.of(context)!.creditCardSpentBalance,
+              SizedBox(height: 16.h),
+              ...List.generate(widget.fields.length, (i) {
+                final f = widget.fields[i];
+                final isDate = f.keyboardType == TextInputType.datetime;
+                final isBalance = f.label == 'Outstanding balance';
+                return Padding(
+                  padding: EdgeInsets.only(bottom: 12.h),
+                  child: TextField(
+                    controller: _ctrls[i],
+                    keyboardType: isDate ? TextInputType.text : f.keyboardType,
+                    readOnly: isDate,
+                    onTap: isDate ? () => _pickDate(i) : null,
+                    inputFormatters: f.keyboardType == TextInputType.number
+                        ? [FilteringTextInputFormatter.allow(RegExp(r'[\d.]'))]
+                        : null,
+                    style: TextStyle(
+                      color: isDark ? Colors.white : AppColors.lightTextPrimary,
+                    ),
+                    decoration: InputDecoration(
+                      labelText: isBalance && _enterAvailableBalance
+                          ? AppLocalizations.of(
+                              context,
+                            )!.creditCardAvailableBalance
+                          : f.label,
+                      labelStyle: TextStyle(
+                        color: isDark
+                            ? Colors.white54
+                            : AppColors.lightTextSecondary,
+                      ),
+                      filled: true,
+                      fillColor: isDark
+                          ? Colors.white.withValues(alpha: 0.08)
+                          : Colors.black.withValues(alpha: 0.04),
+                      border: OutlineInputBorder(
+                        borderRadius: BorderRadius.circular(12.r),
+                        borderSide: BorderSide.none,
+                      ),
                     ),
                   ),
-                  ButtonSegment(
-                    value: true,
-                    label: Text(
-                      AppLocalizations.of(context)!.creditCardAvailableBalance,
+                );
+              }),
+              if (widget.fields.any(
+                (f) => f.label == 'Outstanding balance',
+              )) ...[
+                Text(
+                  AppLocalizations.of(context)!.creditCardBalanceInputHint,
+                  style: TextStyle(
+                    color: isDark ? Colors.white60 : Colors.black54,
+                  ),
+                ),
+                const SizedBox(height: 8),
+                SegmentedButton<bool>(
+                  segments: [
+                    ButtonSegment(
+                      value: false,
+                      label: Text(
+                        AppLocalizations.of(context)!.creditCardSpentBalance,
+                      ),
+                    ),
+                    ButtonSegment(
+                      value: true,
+                      label: Text(
+                        AppLocalizations.of(
+                          context,
+                        )!.creditCardAvailableBalance,
+                      ),
+                    ),
+                  ],
+                  selected: {_enterAvailableBalance},
+                  onSelectionChanged: (value) =>
+                      setState(() => _enterAvailableBalance = value.first),
+                ),
+              ],
+              if (_error != null) ...[
+                const SizedBox(height: 4),
+                Text(
+                  _errorMessage(context, _error!),
+                  key: const ValueKey('credit_card_sheet_error'),
+                  style: TextStyle(
+                    color: AppColors.error,
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+              ],
+              SizedBox(height: 8.h),
+              SizedBox(
+                width: double.infinity,
+                height: 50.h,
+                child: ElevatedButton(
+                  onPressed: _saving ? null : _save,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.primary,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14.r),
                     ),
                   ),
-                ],
-                selected: {_enterAvailableBalance},
-                onSelectionChanged: (value) =>
-                    setState(() => _enterAvailableBalance = value.first),
+                  child: _saving
+                      ? const CircularProgressIndicator(color: Colors.white)
+                      : const Text(
+                          AppStrings.save,
+                          style: TextStyle(
+                            color: Colors.white,
+                            fontWeight: FontWeight.bold,
+                          ),
+                        ),
+                ),
               ),
             ],
-            SizedBox(height: 8.h),
-            SizedBox(
-              width: double.infinity,
-              height: 50.h,
-              child: ElevatedButton(
-                onPressed: _saving ? null : _save,
-                style: ElevatedButton.styleFrom(
-                  backgroundColor: AppColors.primary,
-                  shape: RoundedRectangleBorder(
-                    borderRadius: BorderRadius.circular(14.r),
-                  ),
-                ),
-                child: _saving
-                    ? const CircularProgressIndicator(color: Colors.white)
-                    : const Text(
-                        AppStrings.save,
-                        style: TextStyle(
-                          color: Colors.white,
-                          fontWeight: FontWeight.bold,
-                        ),
-                      ),
-              ),
-            ),
-          ],
+          ),
         ),
       ),
     );

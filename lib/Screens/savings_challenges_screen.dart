@@ -6,6 +6,7 @@ import 'package:get/get.dart';
 import 'package:intl/intl.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:money_control/Components/colors.dart';
+import 'package:money_control/Config/app_strings.dart';
 import 'package:money_control/Controllers/challenges_controller.dart';
 import 'package:money_control/Controllers/currency_controller.dart';
 import 'package:money_control/Controllers/transaction_controller.dart';
@@ -480,6 +481,13 @@ class _ChallengeSheetContent extends StatelessWidget {
   final Function(int)? onDaysChanged;
   final VoidCallback onSubmit;
 
+  /// Why the last submit was rejected (null when there is nothing to report).
+  ///
+  /// The custom sheet used to validate with a bare `return`: the sheet stayed
+  /// open and NOTHING happened, so an empty name was indistinguishable from a
+  /// dead "Start Challenge" button.
+  final String? errorMessage;
+
   const _ChallengeSheetContent({
     required this.title,
     this.nameCtrl,
@@ -489,6 +497,7 @@ class _ChallengeSheetContent extends StatelessWidget {
     required this.onEndDatePick,
     this.onDaysChanged,
     required this.onSubmit,
+    this.errorMessage,
   });
 
   @override
@@ -627,6 +636,17 @@ class _ChallengeSheetContent extends StatelessWidget {
                     ),
                   ),
                   SizedBox(height: AppSpace.s24.h),
+                  if (errorMessage != null) ...[
+                    Text(
+                      errorMessage!,
+                      key: const ValueKey('challenge_sheet_error'),
+                      style: TextStyle(
+                        color: AppColors.error,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                    SizedBox(height: AppSpace.s8.h),
+                  ],
                   SizedBox(
                     width: double.infinity,
                     height: 52.h,
@@ -789,6 +809,13 @@ class _CustomChallengeSheetState extends State<_CustomChallengeSheet> {
   late _DurationState _durationState;
   bool _submitting = false;
 
+  /// Why the last submit was rejected (null when there is nothing to report).
+  ///
+  /// The sheet used to validate with a bare `return`: it stayed open and
+  /// NOTHING happened, so an empty name was indistinguishable from a dead
+  /// "Start Challenge" button.
+  String? _error;
+
   @override
   void initState() {
     super.initState();
@@ -845,7 +872,13 @@ class _CustomChallengeSheetState extends State<_CustomChallengeSheet> {
 
   Future<void> _onSubmit() async {
     if (!mounted || _submitting) return;
-    if (_nameCtrl.text.trim().isEmpty) return;
+    // The sheet used to validate with a bare `return`: it stayed open and
+    // NOTHING happened, so an empty name was indistinguishable from a dead
+    // "Start Challenge" button. The rejection has to be REPORTED.
+    if (_nameCtrl.text.trim().isEmpty) {
+      setState(() => _error = AppStrings.challengeNameRequired);
+      return;
+    }
     final target = double.tryParse(_targetCtrl.text) ?? 0;
     final now = DateTime.now();
     final challenge = SavingsChallengeModel(
@@ -856,7 +889,10 @@ class _CustomChallengeSheetState extends State<_CustomChallengeSheet> {
       startDate: now,
       endDate: _durationState.endDate,
     );
-    setState(() => _submitting = true);
+    setState(() {
+      _submitting = true;
+      _error = null;
+    });
     final ok = await _ctrl.addChallenge(challenge);
     if (!mounted) return;
     if (ok) {
@@ -877,6 +913,7 @@ class _CustomChallengeSheetState extends State<_CustomChallengeSheet> {
       onEndDatePick: _onEndDatePick,
       onDaysChanged: _onDaysChanged,
       onSubmit: _onSubmit,
+      errorMessage: _error,
     );
   }
 }

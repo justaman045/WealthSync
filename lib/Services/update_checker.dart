@@ -65,6 +65,24 @@ class UpdateChecker {
   @visibleForTesting
   static Duration retryDelay = const Duration(seconds: 2);
 
+  /// Test seam: whether this build can install an update in place.
+  ///
+  /// `null` = the real answer (false on web, true elsewhere).
+  @visibleForTesting
+  static bool? supportsInAppUpdateOverride;
+
+  /// Whether this build can install an update in place.
+  ///
+  /// Only the Android APK can. The web build is served from GitHub Pages and
+  /// its "latest version" is read from the ANDROID release tag, so comparing
+  /// it against the deployed web version made every web user see "New Update
+  /// Available!" and "Download & Install" — and tapping it downloaded an
+  /// `.apk`, which cannot update a web page.
+  ///
+  /// A web build updates when the page is reloaded.
+  static bool get supportsInAppUpdate =>
+      supportsInAppUpdateOverride ?? !kIsWeb;
+
   static http.Client _newClient() => httpClientFactory?.call() ?? http.Client();
 
   static Future<Directory> _temporaryDirectory() async =>
@@ -79,6 +97,9 @@ class UpdateChecker {
       'https://github.com/justaman045/WealthSync/releases/download/v$version/app-release.apk';
 
   static Future<void> checkForUpdate() async {
+    // A web build cannot install the Android APK the release workflow
+    // publishes, so it never offers one.
+    if (!supportsInAppUpdate) return;
     try {
       final prefs = await SharedPreferences.getInstance();
       final now = DateTime.now();
@@ -112,6 +133,8 @@ class UpdateChecker {
   /// response, …). The `null` case lets the caller say "couldn't check"
   /// instead of falsely claiming the app is up to date.
   static Future<bool?> checkForUpdateManual() async {
+    // A web build updates when the page is reloaded; it has no APK to offer.
+    if (!supportsInAppUpdate) return false;
     try {
       final info = await _fetchRemoteInfo();
       final latestVersion = info.version;
@@ -143,47 +166,51 @@ class UpdateChecker {
     var force = false;
     String? jsonVersion;
 
+    // One client for both reads, through the test seam: the check is then
+    // observable without a network.
+    final client = _newClient();
     try {
-      final response = await http
-          .get(Uri.parse(_versionJsonUrl))
-          .timeout(const Duration(seconds: 10));
-      if (response.statusCode == 200) {
-        final data = jsonDecode(response.body);
-        if (data is Map) {
-          jsonVersion = (data["latest_version"] as String?)?.trim();
-          message = data["update_message"] as String? ?? '';
-          force = data["force"] as bool? ?? false;
+      try {
+        final response = await client
+            .get(Uri.parse(_versionJsonUrl))
+            .timeout(const Duration(seconds: 10));
+        if (response.statusCode == 200) {
+          final data = jsonDecode(response.body);
+          if (data is Map) {
+            jsonVersion = (data["latest_version"] as String?)?.trim();
+            message = data["update_message"] as String? ?? '';
+            force = data["force"] as bool? ?? false;
+          }
         }
+      } catch (e) {
+        debugPrint("app_version.json fetch failed: $e");
       }
-    } catch (e) {
-      debugPrint("app_version.json fetch failed: $e");
-    }
 
-    String? tagVersion;
-    final client = http.Client();
-    try {
-      final request = http.Request('GET', Uri.parse(_releasesLatestUrl))
-        ..followRedirects = false;
-      final response =
-          await client.send(request).timeout(const Duration(seconds: 10));
-      await response.stream.drain<void>();
-      final location =
-          response.headers['location'] ?? response.headers['Location'];
-      final match = location == null
-          ? null
-          : RegExp(r'/tag/v?([0-9]+\.[0-9]+\.[0-9]+)').firstMatch(location);
-      tagVersion = match?.group(1);
-    } catch (e) {
-      debugPrint("release tag fetch failed: $e");
+      String? tagVersion;
+      try {
+        final request = http.Request('GET', Uri.parse(_releasesLatestUrl))
+          ..followRedirects = false;
+        final response =
+            await client.send(request).timeout(const Duration(seconds: 10));
+        await response.stream.drain<void>();
+        final location =
+            response.headers['location'] ?? response.headers['Location'];
+        final match = location == null
+            ? null
+            : RegExp(r'/tag/v?([0-9]+\.[0-9]+\.[0-9]+)').firstMatch(location);
+        tagVersion = match?.group(1);
+      } catch (e) {
+        debugPrint("release tag fetch failed: $e");
+      }
+
+      return (
+        version: tagVersion ?? jsonVersion,
+        message: message,
+        force: force,
+      );
     } finally {
       client.close();
     }
-
-    return (
-      version: tagVersion ?? jsonVersion,
-      message: message,
-      force: force,
-    );
   }
 
   static void _maybeShowUpdateDialog(

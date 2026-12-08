@@ -28,13 +28,36 @@ void main() {
     required String category,
     required double amount,
     required int day,
+    String id = 'tx',
   }) =>
       TransactionModel(
-        id: 'tx',
+        id: id,
         senderId: 'uid',
         recipientId: '',
         recipientName: 'Test',
         amount: -amount.abs(),
+        currency: 'INR',
+        tax: 0,
+        note: '',
+        category: category,
+        date: DateTime(2026, 11, day),
+        status: 'success',
+        createdAt: DateTime(2026, 11, day),
+      );
+
+  /// An income row: paid TO the user, so the recipient carries the uid and
+  /// the sender is empty.
+  TransactionModel incomeTx({
+    required String category,
+    required double amount,
+    required int day,
+  }) =>
+      TransactionModel(
+        id: 'income-$day',
+        senderId: '',
+        recipientId: 'uid',
+        recipientName: 'Employer',
+        amount: amount.abs(),
         currency: 'INR',
         tax: 0,
         note: '',
@@ -122,8 +145,79 @@ void main() {
     expect(invBills.first.displayName, 'Investment');
   });
 
-  test('title case preserves acronyms: emi → EMI, sip → SIP', () {
-    expect(categoryDisplay('emi'), 'EMI');
+  test('an income row is income, never category spend', () {
+    // The model receives the FULL transaction list — the income credit has to
+    // be in there for the income figure to exist at all. The spend
+    // aggregation must then ignore it: the row used to be added to category
+    // spend via `amount.abs()`, so a ₹50,000 salary showed up as ₹50,000 of
+    // "Salary" spending and wrecked the daily limit.
+    final now = DateTime(2026, 11, 15);
+
+    final insights = buildMonthInsights(
+      transactions: [
+        tx(category: 'Food', amount: 2000, day: 3),
+        incomeTx(category: 'Salary', amount: 50000, day: 1),
+      ],
+      categories: [],
+      recurring: [],
+      uid: 'uid',
+      incomeMode: IncomeMode.autoBlend,
+      manualIncome: 0,
+      now: now,
+    );
+
+    // The income is seen …
+    expect(insights.income, 50000);
+    // … and is not counted as spending.
+    expect(insights.variableSpentMtd, 2000);
+    expect(
+      insights.categories.where((c) => c.key == 'salary'),
+      isEmpty,
+      reason: 'a salary credit must not appear as a spending category',
+    );
+    final food = insights.categories.firstWhere((c) => c.key == 'food');
+    expect(food.spentThisMonth, 2000);
+  });
+
+  test('a row the user merely sent to somebody else is not their spend', () {
+    // `senderId != uid` means the row belongs to somebody else. It must not
+    // land in this account's category totals.
+    final now = DateTime(2026, 11, 15);
+
+    final insights = buildMonthInsights(
+      transactions: [
+        tx(category: 'Food', amount: 2000, day: 3),
+        TransactionModel(
+          id: 'theirs',
+          senderId: 'someone-else',
+          recipientId: 'uid',
+          recipientName: 'Test',
+          amount: 7000,
+          currency: 'INR',
+          tax: 0,
+          note: '',
+          category: 'Gift',
+          date: DateTime(2026, 11, 4),
+          status: 'success',
+          createdAt: DateTime(2026, 11, 4),
+        ),
+      ],
+      categories: [],
+      recurring: [],
+      uid: 'uid',
+      incomeMode: IncomeMode.autoBlend,
+      manualIncome: 0,
+      now: now,
+    );
+
+    expect(insights.variableSpentMtd, 2000);
+    expect(
+      insights.categories.where((c) => c.key == 'gift'),
+      isEmpty,
+    );
+  });
+
+  test('title case preserves acronyms: emi → EMI, sip → SIP', () {    expect(categoryDisplay('emi'), 'EMI');
     expect(categoryDisplay('EMI'), 'EMI');
     expect(categoryDisplay('Emi'), 'EMI');
     expect(categoryDisplay('sip'), 'SIP');

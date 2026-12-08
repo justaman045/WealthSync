@@ -758,7 +758,9 @@ class _AddLoanSheetState extends State<_AddLoanSheet> {
                       firstDate: DateTime(2000),
                       lastDate: DateTime.now(),
                     );
-                    if (picked != null) setState(() => _startDate = picked);
+                    if (picked != null && mounted) {
+                      setState(() => _startDate = picked);
+                    }
                   },
                   child: Container(
                     padding: EdgeInsets.symmetric(

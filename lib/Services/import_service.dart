@@ -8,6 +8,7 @@ import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Services/local_backup_service.dart';
 import 'package:money_control/Services/budget_service.dart';
 import 'package:money_control/Services/sms_service.dart';
+import 'package:money_control/Utils/wealth_math.dart';
 import 'package:intl/intl.dart';
 import 'package:universal_io/io.dart';
 
@@ -31,6 +32,152 @@ class ImportService {
       }
     } catch (e) {
       log("Error picking CSV: $e");
+    }
+    return null;
+  }
+
+  /// The CSV columns the app recognises, and the column that best matches
+  /// each one.
+  ///
+  /// Returns a map of field name -> column index — the same keys and shape
+  /// [processCSVData] expects in its [headerMap].
+  ///
+  /// A column can only mean ONE thing. The detection used to run each field
+  /// independently, so the same header could be mapped twice: a "Tax Amount"
+  /// column became the amount AND the tax, and the import then booked the
+  /// tax as the transaction amount. Every header picked here is therefore
+  /// CLAIMED, and the amount matcher additionally skips a header that names a
+  /// tax ("Tax Amount", "GST", "VAT") — that column is the tax, not the
+  /// amount.
+  static Map<String, int> detectColumns(List<String> headers) {
+    final normalized = headers.map((h) => h.trim().toLowerCase()).toList();
+    final claimed = <int>{};
+    final result = <String, int>{};
+
+    int? take(
+      List<String> keywords, {
+      Set<String> avoidTokens = const {},
+    }) {
+      final index = _findHeader(
+        normalized,
+        keywords,
+        claimed: claimed,
+        avoidTokens: avoidTokens,
+      );
+      if (index == null) return null;
+      claimed.add(index);
+      return index;
+    }
+
+    // The direction column is matched exactly, so it is claimed first: a
+    // fuzzy field matcher must not take it.
+    final direction = _findDirectionHeader(normalized, claimed);
+    if (direction != null) {
+      claimed.add(direction);
+      result['type'] = direction;
+    }
+
+    final date = take(['date', 'time', 'timestamp']);
+    if (date != null) result['date'] = date;
+
+    final amount = take(
+      ['amount', 'cost', 'value', 'price', 'spending'],
+      avoidTokens: const {'tax', 'gst', 'vat'},
+    );
+    if (amount != null) result['amount'] = amount;
+
+    // Tax and currency before the fuzzy fields: they are specific columns,
+    // and "GST Note" or "Currency Name" must not be taken as a note.
+    final tax = take(['tax', 'gst', 'vat']);
+    if (tax != null) result['tax'] = tax;
+
+    final currency = take(['currency']);
+    if (currency != null) result['currency'] = currency;
+
+    final category = take(['category', 'tag']);
+    if (category != null) result['category'] = category;
+
+    final merchant = take([
+      'merchant',
+      'vendor',
+      'payee',
+      'recipient',
+      'name',
+      'company',
+    ]);
+    if (merchant != null) result['merchant'] = merchant;
+
+    final note = take(['description', 'note', 'details', 'memo']);
+    if (note != null) result['note'] = note;
+
+    return result;
+  }
+
+  /// The index of the header that best matches [keywords].
+  ///
+  /// An exact (case-insensitive) header always wins, and an "… ID" column is
+  /// never a human-readable field: the app's own CSV export lists "Recipient
+  /// ID" before "Recipient Name", and matching the id column as the merchant
+  /// made every re-import look like a brand new transaction.
+  ///
+  /// Headers already in [claimed] are skipped — a column is mapped once —
+  /// and a header containing one of [avoidTokens] is skipped entirely.
+  static int? _findHeader(
+    List<String> normalized,
+    List<String> keywords, {
+    required Set<int> claimed,
+    Set<String> avoidTokens = const {},
+  }) {
+    bool isIdColumn(String h) => h == 'id' || h.endsWith(' id');
+
+    bool isAvoided(String h) {
+      for (final token in avoidTokens) {
+        if (h.contains(token)) return true;
+      }
+      return false;
+    }
+
+    for (final keyword in keywords) {
+      for (var i = 0; i < normalized.length; i++) {
+        if (claimed.contains(i)) continue;
+        if (normalized[i] == keyword) return i;
+      }
+    }
+    for (final keyword in keywords) {
+      for (var i = 0; i < normalized.length; i++) {
+        if (claimed.contains(i)) continue;
+        if (isIdColumn(normalized[i])) continue;
+        if (isAvoided(normalized[i])) continue;
+        if (normalized[i].contains(keyword)) return i;
+      }
+    }
+    return null;
+  }
+
+  /// The index of a direction column, matched without the substring hazards
+  /// of keyword matching — "Address" contains "dr", which would map the
+  /// address column as a direction column.
+  static int? _findDirectionHeader(List<String> normalized, Set<int> claimed) {
+    const exact = {
+      'dr',
+      'cr',
+      'debit',
+      'credit',
+      'withdrawal',
+      'deposit',
+      'direction',
+      'transaction type',
+      'txn type',
+      'type',
+    };
+    for (var i = 0; i < normalized.length; i++) {
+      if (claimed.contains(i)) continue;
+      if (exact.contains(normalized[i])) return i;
+    }
+    for (var i = 0; i < normalized.length; i++) {
+      if (claimed.contains(i)) continue;
+      final h = normalized[i];
+      if (h.contains('dr/cr') || h.contains('debit/credit')) return i;
     }
     return null;
   }
@@ -69,6 +216,8 @@ class ImportService {
         final categoryIndex = headerMap['category']; // Optional
 
         final typeIndex = headerMap['type']; // Optional direction column
+        final taxIndex = headerMap['tax']; // Optional tax column
+        final currencyIndex = headerMap['currency']; // Optional currency column
         if (dateIndex == null ||
             amountIndex == null ||
             dateIndex >= row.length ||
@@ -102,14 +251,25 @@ class ImportService {
         } else if (rawAmount is String) {
           final trimmed = rawAmount.trim();
           final isAccounting = trimmed.contains('(') && trimmed.contains(')');
-          final lower = trimmed.toLowerCase();
-          // Bank exports often carry a DR/CR (or Debit/Credit) suffix that
-          // decides the direction — honor it when present.
-          final isDebitSuffix =
-              RegExp(r'\b(dr|debit|withdrawn|sent|deducted)$').hasMatch(lower);
+          // Bank exports often carry a DR/CR (or Debit/Credit) marker that
+          // decides the direction — honor it when present. The marker can be a
+          // suffix ("500 DR", "500 DR.") or a prefix ("DR 500"), and a
+          // trailing full stop must not hide it.
+          final markerText = trimmed
+              .toLowerCase()
+              .replaceAll(RegExp(r'[.,;:\s]+$'), '');
+          final isDebitSuffix = RegExp(
+            r'\b(dr|debit|withdrawn|sent|deducted)$',
+          ).hasMatch(markerText);
           final isCreditSuffix = RegExp(
             r'\b(cr|credit|deposit|received|credited)$',
-          ).hasMatch(lower);
+          ).hasMatch(markerText);
+          // A prefix marker only counts when the amount follows it directly:
+          // "DR 500" is a debit, "Credit Card Bill" is not a credit.
+          final isDebitPrefix =
+              RegExp(r'^(dr|debit)\b\s*[\d(]').hasMatch(markerText);
+          final isCreditPrefix =
+              RegExp(r'^(cr|credit)\b\s*[\d(]').hasMatch(markerText);
           final cleaned = trimmed.replaceAll(RegExp(r'[^0-9.-]'), '');
           final parsed = double.tryParse(cleaned);
           if (parsed == null) {
@@ -117,8 +277,8 @@ class ImportService {
             continue;
           }
           amount = isAccounting ? -parsed.abs() : parsed;
-          if (isDebitSuffix) amount = -amount.abs();
-          if (isCreditSuffix) amount = amount.abs();
+          if (isDebitSuffix || isDebitPrefix) amount = -amount.abs();
+          if (isCreditSuffix || isCreditPrefix) amount = amount.abs();
         }
         if (amount == 0.0) {
           skipped++; // Blank/zero-amount rows aren't meaningful transactions
@@ -127,23 +287,25 @@ class ImportService {
 
         // 3. Parse Note/Description
         String note = "Imported Transaction";
-        if (noteIndex != null && noteIndex < row.length) {
-          note = row[noteIndex].toString();
+        if (_hasColumn(noteIndex, row)) {
+          note = row[noteIndex!].toString();
         }
 
         // 4. Parse Merchant name (fall back to note if not mapped)
         String merchant = note;
-        if (merchantIndex != null && merchantIndex < row.length) {
-          final raw = row[merchantIndex].toString().trim();
+        if (_hasColumn(merchantIndex, row)) {
+          final raw = row[merchantIndex!].toString().trim();
           if (raw.isNotEmpty) merchant = raw;
         }
 
         // 5. Parse Category (with auto-suggest from SMS engine)
         String category = "Uncategorized";
-        final hasExplicitCategory =
-            categoryIndex != null && categoryIndex < row.length;
+        final hasExplicitCategory = _hasColumn(categoryIndex, row);
         if (hasExplicitCategory) {
-          category = row[categoryIndex].toString();
+          // Canonicalised so an imported "food" matches the "Food" category
+          // doc (and therefore its budget) like every other write path.
+          category = titleCaseCategory(row[categoryIndex!].toString());
+          if (category.isEmpty) category = "Uncategorized";
         } else {
           // Auto-suggest category via SMS categorization engine
           final suggested = await SmsService.suggestCategory(merchant);
@@ -155,23 +317,49 @@ class ImportService {
         // direction in their own column. Without that column the sign is the
         // only signal available, so it is what decides.
         var isExpense = amount < 0;
-        if (typeIndex != null && typeIndex < row.length) {
-          isExpense =
-              _isDebitType(row[typeIndex].toString(), amount, fallback: isExpense);
+        if (_hasColumn(typeIndex, row)) {
+          isExpense = _isDebitType(
+            row[typeIndex!].toString(),
+            amount,
+            fallback: isExpense,
+          );
         }
         if (isExpense) {
           amount = -amount.abs();
         } else {
           amount = amount.abs();
         }
+
+        // 6. Parse Tax (optional). The app's own export carries it, and
+        // TransactionModel.total is `amount - tax`, so dropping it here
+        // under-reported every re-imported transaction's real cost.
+        double tax = 0.0;
+        if (_hasColumn(taxIndex, row)) {
+          final rawTax = row[taxIndex!];
+          if (rawTax is num) {
+            tax = rawTax.toDouble().abs();
+          } else if (rawTax is String) {
+            final cleaned =
+                rawTax.trim().replaceAll(RegExp(r'[^0-9.\-]'), '');
+            tax = (double.tryParse(cleaned) ?? 0.0).abs();
+          }
+        }
+
+        // 7. Parse Currency (optional). Defaults to the account currency.
+        var txCurrency = currency;
+        if (_hasColumn(currencyIndex, row)) {
+          final rawCurrency = row[currencyIndex!].toString().trim();
+          if (rawCurrency.isNotEmpty) txCurrency = rawCurrency;
+        }
+
         final tx = TransactionModel(
           id: '',
           senderId: isExpense ? currentUserId : '',
           recipientId: isExpense ? '' : currentUserId,
           recipientName: merchant,
           amount: amount,
-          currency: currency,
-          tax: 0,
+          currency: txCurrency,
+          tax: tax,
           note: note,
           category: category,
           date: date,
@@ -188,6 +376,15 @@ class ImportService {
     }
     return (transactions: transactions, skipped: skipped);
   }
+
+  /// True when [index] is a usable column index for [row].
+  ///
+  /// An unmapped column is absent from the map (null) and must never be
+  /// read — a sentinel like -1 passed the old "index < row.length" guard and
+  /// made the parser read row[-1], which dropped every row of a statement
+  /// that lacked one of the optional columns.
+  static bool _hasColumn(int? index, List<dynamic> row) =>
+      index != null && index >= 0 && index < row.length;
 
   /// Decides a row's direction from its Type/Dr-Cr cell, falling back to the
   /// amount's sign when the cell is absent or merely descriptive (an "ATM
@@ -281,8 +478,10 @@ class ImportService {
 
   /// Batch save transactions to Firestore (chunked to respect 500-op limit).
   /// [userEmail] is the Firestore doc id (`users/{userEmail}/transactions`).
-  /// Rows that already exist (same date + merchant + amount) are skipped so
-  /// re-importing the same file does not create duplicates.
+  /// Rows that already exist (same day + merchant + amount + note) are skipped
+  /// so re-importing the same file does not create duplicates. The note is part
+  /// of the key on purpose: two identical purchases on the same day are two
+  /// real transactions, and only the note tells them apart.
   /// Returns the number of transactions actually written.
   static Future<int> saveTransactionsToFirestore(
     List<TransactionModel> transactions,

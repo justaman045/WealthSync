@@ -6,8 +6,29 @@ import 'package:money_control/Models/cateogary.dart';
 import 'package:money_control/Services/app_analytics.dart';
 
 class TransactionRepository {
-  final FirebaseFirestore _firestore = FirebaseFirestore.instance;
-  final FirebaseAuth _auth = FirebaseAuth.instance;
+  /// The auth instance the repository reads.
+  ///
+  /// A getter, not a field: `FirebaseAuth.instance` throws "No Firebase App
+  /// '[DEFAULT]' has been created" in any environment without one, and the
+  /// eager field initializer made the repository impossible to construct
+  /// outside a live app (which also made its error paths untestable).
+  FirebaseAuth get _auth => authOverride ?? FirebaseAuth.instance;
+
+  /// The Firestore instance the repository reads. A getter for the same
+  /// reason as [_auth].
+  FirebaseFirestore get _firestore => FirebaseFirestore.instance;
+
+  /// Test seam: the auth instance the repository reads.
+  ///
+  /// `null` = the real one. Set it to drive the signed-out error paths.
+  @visibleForTesting
+  static FirebaseAuth? authOverride;
+
+  /// Clears every test seam. Called by the tests' tear-down.
+  @visibleForTesting
+  static void resetForTest() {
+    authOverride = null;
+  }
 
   String? get _userEmail => _auth.currentUser?.email;
 

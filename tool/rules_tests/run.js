@@ -26,6 +26,7 @@ const {
   getDoc,
   setDoc,
   deleteDoc,
+  deleteField,
   Timestamp,
 } = require('firebase/firestore');
 const { ref, uploadBytes, deleteObject, getBytes } = require('firebase/storage');
@@ -193,6 +194,130 @@ async function main() {
     ),
   );
 
+  // ------------------------------------------- Recurring-payment transactions
+  // Auto-pay and "Mark as paid" write an expense whose counterparty is the
+  // external merchant, so recipientId is the 'External' sentinel instead of
+  // the empty string a normal expense uses — and there is no smsDedupeKey.
+  // These rows were rejected by the rules, which silently broke the whole
+  // recurring feature (the background auto-pay, the manual "Mark as paid" and
+  // the backfill that links an existing auto-payment row).
+  await check('owner can write a recurring auto-pay transaction', () =>
+    expectAllowed(
+      setDoc(doc(ownerDb, `${ownerTx}/rec-1`), {
+        amount: -499,
+        date: Timestamp.now(),
+        senderId: OWNER_UID,
+        recipientId: 'External',
+        recipientName: 'Streaming Service',
+        category: 'Entertainment',
+        note: 'Auto-payment for Streaming Service',
+        recurringPaymentId: 'recurring-1',
+      }),
+    ),
+  );
+
+  await check('a recurring transaction for another account is rejected', () =>
+    expectDenied(
+      setDoc(doc(otherDb, `${ownerTx}/rec-2`), {
+        amount: -499,
+        date: Timestamp.now(),
+        senderId: OTHER_UID,
+        recipientId: 'External',
+      }),
+    ),
+  );
+
+  await check('a recurring-shaped row with a positive amount is rejected', () =>
+    expectDenied(
+      setDoc(doc(ownerDb, `${ownerTx}/rec-3`), {
+        amount: 499,
+        date: Timestamp.now(),
+        senderId: OWNER_UID,
+        recipientId: 'External',
+      }),
+    ),
+  );
+
+  await check('an expense with an arbitrary counterparty is rejected', () =>
+    expectDenied(
+      setDoc(doc(ownerDb, `${ownerTx}/tx-foreign`), {
+        amount: -100,
+        date: Timestamp.now(),
+        senderId: OWNER_UID,
+        recipientId: 'someone-else',
+      }),
+    ),
+  );
+
+  await check('a recurring transaction can be linked to its payment', () =>
+    expectAllowed(
+      setDoc(
+        doc(ownerDb, `${ownerTx}/rec-1`),
+        { recurringPaymentId: 'recurring-1' },
+        { merge: true },
+      ),
+    ),
+  );
+
+  // --------------------------------------------------- SMS-import transactions
+  // An imported SMS row keeps the 'External' sentinel as its counterparty and
+  // carries an smsDedupeKey. The direction lives in the ids AND in the sign of
+  // the amount: a debit is sent by the user (negative), a credit is received
+  // by the user (positive).
+  //
+  // The branch used to check only the ids, so a POSITIVE amount sent by the
+  // user (an income booked as an expense) and a NEGATIVE amount received by
+  // the user (an expense booked as income) were both accepted. That is the
+  // sign inversion the money contract forbids, and it silently corrupts the
+  // budget aggregation and the daily-limit split.
+  await check('owner can write an SMS debit', () =>
+    expectAllowed(
+      setDoc(doc(ownerDb, `${ownerTx}/sms-1`), {
+        amount: -499,
+        date: Timestamp.now(),
+        senderId: OWNER_UID,
+        recipientId: 'External',
+        smsDedupeKey: 'sms-debit-1',
+      }),
+    ),
+  );
+
+  await check('owner can write an SMS credit', () =>
+    expectAllowed(
+      setDoc(doc(ownerDb, `${ownerTx}/sms-2`), {
+        amount: 499,
+        date: Timestamp.now(),
+        senderId: 'External',
+        recipientId: OWNER_UID,
+        smsDedupeKey: 'sms-credit-1',
+      }),
+    ),
+  );
+
+  await check('an SMS debit with a positive amount is rejected', () =>
+    expectDenied(
+      setDoc(doc(ownerDb, `${ownerTx}/sms-3`), {
+        amount: 1000000,
+        date: Timestamp.now(),
+        senderId: OWNER_UID,
+        recipientId: 'External',
+        smsDedupeKey: 'sms-debit-positive',
+      }),
+    ),
+  );
+
+  await check('an SMS credit with a negative amount is rejected', () =>
+    expectDenied(
+      setDoc(doc(ownerDb, `${ownerTx}/sms-4`), {
+        amount: -5000,
+        date: Timestamp.now(),
+        senderId: 'External',
+        recipientId: OWNER_UID,
+        smsDedupeKey: 'sms-credit-negative',
+      }),
+    ),
+  );
+
   // ------------------------------------------- Account-deletion marker
   // `deleteAccount` writes this document after every data subcollection is gone
   // so an interrupted deletion can be finished on the next sign-in. The shape is
@@ -216,6 +341,32 @@ async function main() {
   await check('the marker is not updatable (write-once tombstone)', () =>
     expectDenied(
       setDoc(doc(ownerDb, ownerMarker), { ...markerShape(), retried: 1 }),
+    ),
+  );
+
+  // A `set()` on an existing marker is an UPDATE in the rules engine. The
+  // marker must be re-writable by the SAME owner, otherwise a deletion that
+  // failed after the marker was written could never be retried: every retry
+  // was rejected at the very first step and the account stayed undeletable.
+  await check('the owner can re-write their own marker (deletion retry)', () =>
+    expectAllowed(setDoc(doc(ownerDb, ownerMarker), markerShape())),
+  );
+
+  await check('the marker cannot be re-written with another uid', () =>
+    expectDenied(
+      setDoc(doc(ownerDb, ownerMarker), {
+        uid: OTHER_UID,
+        startedAt: Timestamp.now(),
+      }),
+    ),
+  );
+
+  await check('the marker cannot gain a field on a re-write', () =>
+    expectDenied(
+      setDoc(doc(ownerDb, ownerMarker), {
+        ...markerShape(),
+        isAdmin: true,
+      }),
     ),
   );
 
@@ -388,6 +539,132 @@ async function main() {
       ),
     ),
   );
+
+  // A trial that expired while the app was closed leaves an OLD marker on the
+  // profile. "Cancel subscription" stamps a past trialEndDate so the client
+  // and the server agree that no trial is running — but the marker may only
+  // move EARLIER, so the stamp has to be the OLDER of the two values.
+  //
+  // Writing the stored (expired) marker back is accepted: that is exactly the
+  // shape the client sends once it takes the earlier of the two. Writing
+  // "now - 10 min" over a marker that is already older is rejected, because
+  // that moves the trial END later — a trial extension, which only a
+  // claim-backed payout may do.
+  await check('cancelling after the trial already expired is allowed', async () => {
+    const u = freshUser();
+    const expiredTrial = Timestamp.fromMillis(Date.now() - 3 * 60 * 60 * 1000);
+    await expectAllowed(
+      setDoc(doc(u.db, `users/${u.email}`), {
+        email: u.email,
+        uid: u.uid,
+        trialEndDate: expiredTrial,
+      }),
+    );
+    await expectAllowed(
+      setDoc(
+        doc(u.db, `users/${u.email}`),
+        {
+          subscriptionStatus: 'free',
+          isPro: false,
+          cancelledAt: now(),
+          trialEndDate: expiredTrial,
+        },
+        { merge: true },
+      ),
+    );
+  });
+
+  await check('a cancel cannot move an expired trial end later', async () => {
+    const u = freshUser();
+    await expectAllowed(
+      setDoc(doc(u.db, `users/${u.email}`), {
+        email: u.email,
+        uid: u.uid,
+        trialEndDate: Timestamp.fromMillis(Date.now() - 3 * 60 * 60 * 1000),
+      }),
+    );
+    await expectDenied(
+      setDoc(
+        doc(u.db, `users/${u.email}`),
+        {
+          subscriptionStatus: 'free',
+          isPro: false,
+          cancelledAt: now(),
+          trialEndDate: Timestamp.fromMillis(Date.now() - 10 * 60 * 1000),
+        },
+        { merge: true },
+      ),
+    );
+  });
+
+  // "Cancel subscription" always stamps a past trialEndDate so the client and
+  // the server agree. On a profile that never had a trial there is nothing to
+  // shrink, and the old comparison (against the epoch) rejected the write —
+  // so cancelling a real subscription was denied by the rules.
+  await check('cancelling a subscription without a trial is allowed', async () => {
+    const u = freshUser();
+    await expectAllowed(
+      setDoc(doc(u.db, `users/${u.email}`), {
+        email: u.email,
+        uid: u.uid,
+        subscriptionStatus: 'pro',
+        isPro: true,
+        purchaseToken: 'real-looking-token',
+      }),
+    );
+    await expectAllowed(
+      setDoc(
+        doc(u.db, `users/${u.email}`),
+        {
+          subscriptionStatus: 'free',
+          isPro: false,
+          cancelledAt: now(),
+          trialEndDate: Timestamp.fromMillis(Date.now() - 10 * 60 * 1000),
+        },
+        { merge: true },
+      ),
+    );
+  });
+
+  // The shrink rule must not become a way to GRANT a trial: a future
+  // timestamp on a profile with no trial is a grant, not a shrink.
+  await check('a trial cannot be granted through the cancel path', async () => {
+    const u = freshUser();
+    await expectAllowed(
+      setDoc(doc(u.db, `users/${u.email}`), { email: u.email, uid: u.uid }),
+    );
+    await expectDenied(
+      setDoc(
+        doc(u.db, `users/${u.email}`),
+        {
+          subscriptionStatus: 'free',
+          isPro: false,
+          trialEndDate: inDays(30),
+        },
+        { merge: true },
+      ),
+    );
+  });
+
+  // The marker may never be removed: its ABSENCE is what makes a profile
+  // eligible for a first trial again.
+  await check('the trial marker cannot be removed', async () => {
+    const u = freshUser();
+    await expectAllowed(
+      setDoc(doc(u.db, `users/${u.email}`), {
+        email: u.email,
+        uid: u.uid,
+        trialEndDate: inDays(7),
+      }),
+    );
+    await expectDenied(
+      setDoc(
+        doc(u.db, `users/${u.email}`),
+        { trialEndDate: deleteField() },
+        { merge: true },
+      ),
+    );
+  });
 
   await check('a made-up code cannot unlock a referral month', async () => {
     const u = freshUser();
@@ -578,6 +855,25 @@ async function main() {
     ),
   );
 
+  // Releasing a code is part of the account-deletion flow. The document may
+  // already be gone (the code was never created, or an earlier attempt
+  // released it) — a missing document must not fail the deletion.
+  await check('a missing referral code can be released (no-op delete)', () =>
+    expectAllowed(deleteDoc(doc(ownerDb, 'referralCodes/NOSUCH01'))),
+  );
+
+  await check('the owner can release their own code', () =>
+    expectAllowed(deleteDoc(doc(ownerDb, 'referralCodes/OWNER123'))),
+  );
+
+  await check("another account cannot release someone else's code", async () => {
+    const u = freshUser();
+    await expectAllowed(
+      setDoc(doc(u.db, 'referralCodes/FREECODE1'), { ownerUid: u.uid }),
+    );
+    await expectDenied(deleteDoc(doc(otherDb, 'referralCodes/FREECODE1')));
+  });
+
   await check('a payout cannot outrun the claims it credits', async () => {
     const ref = freshUser();
     const referee = freshUser();
@@ -706,6 +1002,192 @@ async function main() {
       ),
     );
   });
+
+  // ------------------------------------------------ Branch-coverage gaps
+  //
+  // Every `allow` branch in firestore.rules needs an emulator case, or a
+  // change to it can silently break a feature (the recurring-payment shape
+  // and the cancel-subscription write were both denied by the rules while the
+  // client swallowed the failure). The cases below close the branches that had
+  // none: the per-collection writes, the transaction delete path, the app
+  // config document and the profile create branch.
+  await check('the owner can write every one of their own collections', async () => {
+    // Each of these has its own `match` block in firestore.rules. One case
+    // per collection: a single "the list is right" assertion cannot say WHICH
+    // collection broke.
+    const collections = [
+      // Dedicated match blocks.
+      'categories', 'budgets', 'recurring_payments', 'notifications',
+      'lent_money', 'wealth', 'category_rules', 'learning_data', 'goals',
+      'loans', 'challenges', 'sms_rules',
+      // The per-asset wildcard (`match /{collection}/{docId}`), which has its
+      // own allow-list — an asset type missing from it is unwritable.
+      'fd_accounts', 'ppf_accounts', 'post_office_schemes', 'bonds',
+      'chit_funds', 'stock_holdings', 'sip_holdings', 'etf_holdings',
+      'foreign_stocks', 'startup_investments', 'pf_accounts', 'vpf_accounts',
+      'nps_accounts', 'gold_holdings', 'sgb_holdings', 'jewelry_items',
+      'crypto_holdings', 'reit_holdings', 'p2p_loans', 'agri_land',
+      'properties', 'vehicles', 'insurance_policies', 'business_assets',
+      'bnpl_entries', 'credit_cards', 'backups', 'insights', 'preferences',
+      'logs', 'receipts', 'audit_log',
+    ];
+    for (const collection of collections) {
+      await expectAllowed(
+        setDoc(doc(ownerDb, `users/${OWNER_EMAIL}/${collection}/doc-1`), {
+          hello: 'world',
+        }),
+      );
+    }
+  });
+
+  await check('another account cannot write into any of those collections', async () => {
+    for (const collection of ['categories', 'budgets', 'goals', 'fd_accounts']) {
+      await expectDenied(
+        setDoc(doc(otherDb, `users/${OWNER_EMAIL}/${collection}/doc-2`), {
+          hello: 'world',
+        }),
+      );
+    }
+  });
+
+  await check('the owner can delete their own transaction', async () => {
+    // `allow write` covers deletes through `request.method == 'delete'`, and
+    // that branch had no case: a rule edit that dropped it would break the
+    // edit/delete transaction screens with no test failing.
+    await testEnv.withSecurityRulesDisabled(async (context) => {
+      await setDoc(doc(context.firestore(), `${ownerTx}/tx-to-delete`), {
+        amount: -42,
+        date: Timestamp.now(),
+        senderId: OWNER_UID,
+        recipientId: '',
+      });
+    });
+    await expectAllowed(deleteDoc(doc(ownerDb, `${ownerTx}/tx-to-delete`)));
+  });
+
+  await check('another account cannot delete someone else\'s transaction', () =>
+    expectDenied(deleteDoc(doc(otherDb, `${ownerTx}/tx-1`))),
+  );
+
+  await check('an authenticated user can read the app config', () =>
+    expectAllowed(getDoc(doc(ownerDb, 'app_config/feature_flags'))),
+  );
+
+  await check('an ordinary user cannot write the app config', () =>
+    // Feature flags and payment settings live here. A non-admin write would
+    // let any account turn on a gated feature (or turn off a kill-switch).
+    expectDenied(
+      setDoc(doc(ownerDb, 'app_config/feature_flags'), { flags: {} }),
+    ),
+  );
+
+  await check('an admin can write the app config', () =>
+    expectAllowed(
+      setDoc(doc(adminDb, 'app_config/feature_flags'), { flags: {} }),
+    ),
+  );
+
+  await check('the profile create branch accepts a plain profile', async () => {
+    // The create branch had only NEGATIVE cases (isAdmin, referralCredited, a
+    // 45-day trial). Without a positive case, tightening it would break
+    // onboarding — and onboarding is the very first write a new account makes.
+    //
+    // A dedicated context is required: the document path is the account's
+    // EMAIL, and `isOwner` compares it to the token, so a new account needs
+    // its own identity.
+    const freshEmail = 'fresh-create@example.com';
+    const freshDb = testEnv
+      .authenticatedContext('uid-fresh-create', { email: freshEmail })
+      .firestore();
+    await expectAllowed(
+      setDoc(doc(freshDb, `users/${freshEmail}`), {
+        email: freshEmail,
+        uid: 'uid-fresh-create',
+        currency: '₹',
+        monthly_budget: 5000,
+        is_onboarded: true,
+      }),
+    );
+  });
+
+  await check('the profile create branch rejects a 45-day trial', () =>
+    expectDenied(
+      setDoc(doc(ownerDb, `users/create-trial-${OWNER_EMAIL}`), {
+        email: OWNER_EMAIL,
+        uid: OWNER_UID,
+        trialEndDate: Timestamp.fromMillis(
+          Date.now() + 45 * 24 * 60 * 60 * 1000,
+        ),
+      }),
+    ),
+  );
+
+  await check('the profile create branch rejects a seeded referral ledger',
+    () =>
+      expectDenied(
+        setDoc(doc(ownerDb, `users/create-ledger-${OWNER_EMAIL}`), {
+          email: OWNER_EMAIL,
+          uid: OWNER_UID,
+          referralCredited: {},
+        }),
+      ),
+  );
+
+  // The profile document itself: read, delete and the admin-update branch.
+  // `users/{email}` is the document every entitlement decision is read from,
+  // and its read/delete branches had no case at all — a rule edit that broke
+  // either would leave the whole app unable to see (or remove) its profile.
+  await check('the owner can read their own profile', () =>
+    expectAllowed(getDoc(doc(ownerDb, `users/${OWNER_EMAIL}`))),
+  );
+
+  await check('another account cannot read the owner\'s profile', () =>
+    expectDenied(getDoc(doc(otherDb, `users/${OWNER_EMAIL}`))),
+  );
+
+  await check('an admin can read another account\'s profile', () =>
+    expectAllowed(getDoc(doc(adminDb, `users/${OWNER_EMAIL}`))),
+  );
+
+  await check('the owner can delete their own profile', async () => {
+    // `allow delete: if isOwner(userEmail)` — the account-deletion flow wipes
+    // the profile last. This case uses its own account so the seeded profile
+    // the rest of the suite reads stays in place.
+    const u = freshUser();
+    await expectAllowed(
+      setDoc(doc(u.db, `users/${u.email}`), {
+        email: u.email,
+        uid: u.uid,
+      }),
+    );
+    await expectAllowed(deleteDoc(doc(u.db, `users/${u.email}`)));
+  });
+
+  await check('another account cannot delete the owner\'s profile', () =>
+    expectDenied(deleteDoc(doc(otherDb, `users/${OWNER_EMAIL}`))),
+  );
+
+  await check('an admin can update another account\'s profile', () =>
+    // `isAdminUpdate()` — the admin console approves/rejects an upgrade on
+    // the subscriber's own profile. It must not be able to mint an admin.
+    expectAllowed(
+      setDoc(
+        doc(adminDb, `users/${OWNER_EMAIL}`),
+        { subscriptionStatus: 'pro', isPro: true, purchaseToken: 'admin-approved' },
+        { merge: true },
+      ),
+    ),
+  );
+
+  await check('an admin cannot mint an admin through the admin branch', () =>
+    expectDenied(
+      setDoc(
+        doc(adminDb, `users/${OWNER_EMAIL}`),
+        { isAdmin: true },
+        { merge: true },
+      ),
+    ),
+  );
 
   // ------------------------------------------------------------------ Storage
   console.log('Storage rules');

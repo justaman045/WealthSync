@@ -23,6 +23,7 @@ import 'package:money_control/Components/colors.dart';
 import 'package:money_control/Components/feature_gate.dart';
 import 'package:money_control/Utils/responsive.dart';
 import 'package:money_control/Utils/platform_support.dart';
+import 'package:money_control/Utils/wealth_math.dart';
 
 class SmsImportScreen extends StatefulWidget {
   const SmsImportScreen({super.key});
@@ -265,8 +266,8 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
 
         final tx = TransactionModel(
           id: docRef.id,
-          senderId: isDebit ? user.uid : 'External',
-          recipientId: isDebit ? 'External' : user.uid,
+          senderId: isDebit ? user.uid : kExternalCounterparty,
+          recipientId: isDebit ? kExternalCounterparty : user.uid,
           recipientName: isDebit
               ? smsTx.merchant
               : (smsTx.merchant != 'Unknown' && smsTx.merchant.isNotEmpty
@@ -277,7 +278,7 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
           tax: 0,
           date: smsTx.date,
           note: "Imported from SMS",
-          category: smsTx.category,
+          category: titleCaseCategory(smsTx.category),
           status: 'success',
           createdAt: DateTime.now(),
           smsDedupeKey: _smsDedupeKey(smsTx),
@@ -293,11 +294,14 @@ class _SmsImportScreenState extends State<SmsImportScreen> {
     if (count > 0) {
       LocalBackupService.backupUserTransactions(user.email!, reportErrors: false);
       final email = user.email!;
-      for (final category in selectedList
-          .map((i) => _transactions[i])
-          .where((t) => t.amount < 0)
-          .map((t) => t.category)
-          .toSet()) {
+      // SmsTransaction.amount is UNSIGNED — the direction lives in
+      // isDebit and is only applied to the sign at write time. Filtering on
+      // `amount < 0` therefore never selected a row and the budget alert
+      // could never fire on a bulk SMS import. [SmsService.budgetCategoriesFor]
+      // owns that rule for every import path.
+      for (final category in SmsService.budgetCategoriesFor(
+        selectedList.map((i) => _transactions[i]),
+      )) {
         await BudgetService.checkBudgetExceeded(
           userId: email,
           category: category,

@@ -242,7 +242,16 @@ class _WealthBuilderScreenState extends State<WealthBuilderScreen> {
       // compute from a pre-detection placeholder baseline (national median) and
       // then patch itself once GPS lands. A target that "loads before the
       // user's location is even detected" is exactly the stale-geo bug.
-      final geo = await geoFuture;
+      //
+      // But the wait MUST be bounded. GeoService already bounds the
+      // permission prompt and the reverse geocode; this is the outer guard
+      // for the whole lookup, because a screen that shows nothing at all
+      // until a third-party lookup answers is worse than a target derived
+      // from the national baseline.
+      final geo = await geoFuture.timeout(
+        const Duration(seconds: 20),
+        onTimeout: () => GeoService.baseline(),
+      );
       final targets = await WealthService.calculateAssetTargets(
         p,
         transactions,

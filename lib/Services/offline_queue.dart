@@ -14,12 +14,29 @@ class OfflineQueueService {
   // Serialize concurrent saves so reads/writes don't interleave.
   static const String _prefsKey = 'offline_queue';
 
+  /// Test seam: where the queue is stored.
+  ///
+  /// `null` = the real store (a file in the app documents directory,
+  /// SharedPreferences on web). Set it to an in-memory map to drive the queue
+  /// without a device — `getApplicationDocumentsDirectory()` needs a platform
+  /// channel, so the real store is unreachable in a unit test.
+  @visibleForTesting
+  static Map<String, String>? storageOverride;
+
+  /// Clears the test seam. Called by the tests' tear-down.
+  @visibleForTesting
+  static void resetForTest() {
+    storageOverride = null;
+  }
+
   static Future<File> _getFile() async {
     final dir = await getApplicationDocumentsDirectory();
     return File("${dir.path}/offline_queue.json");
   }
 
   static Future<String?> _readData() async {
+    final override = storageOverride;
+    if (override != null) return override[_prefsKey];
     if (kIsWeb) {
       final prefs = await SharedPreferences.getInstance();
       return prefs.getString(_prefsKey);
@@ -30,6 +47,11 @@ class OfflineQueueService {
   }
 
   static Future<void> _writeData(String data) async {
+    final override = storageOverride;
+    if (override != null) {
+      override[_prefsKey] = data;
+      return;
+    }
     if (kIsWeb) {
       final prefs = await SharedPreferences.getInstance();
       await prefs.setString(_prefsKey, data);

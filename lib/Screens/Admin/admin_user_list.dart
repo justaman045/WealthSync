@@ -301,7 +301,7 @@ class _AdminUserListScreenState extends State<AdminUserListScreen> {
                           );
                         },
                       );
-                      if (picked != null) {
+                      if (picked != null && mounted) {
                         setState(() => selectedDate = picked);
                       }
                     },

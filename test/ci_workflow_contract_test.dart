@@ -2,6 +2,56 @@ import 'dart:io';
 
 import 'package:flutter_test/flutter_test.dart';
 
+/// Whether the workflow has an ACTIVE `schedule:` trigger.
+///
+/// The `on:` block is sliced out and the trigger is matched structurally, at
+/// the top level of that block. Grepping the whole file for `cron:` is not
+/// enough: the disabled nightly trigger is kept as a comment, and a comment
+/// matches any grep.
+bool hasActiveScheduleTrigger(String workflow) {
+  final onBlock = workflow.split('\non:\n')[1].split('\njobs:\n')[0];
+  return RegExp(r'^  schedule:', multiLine: true).hasMatch(onBlock);
+}
+
+/// The body of the function whose declaration starts with [signature].
+///
+/// Brace-matched, so the assertion sees exactly the function's own code —
+/// not the rest of the file. A whole-file substring check is too coarse:
+/// the same expression can be legitimate in a different function (the nav
+/// bar's own "is it back on screen?" check) and broken in the one under
+/// test.
+String _functionBody(String source, String signature) {
+  final start = source.indexOf(signature);
+  if (start < 0) return '';
+  // Skip the parameter list: its `{ ... }` is a named-parameter block, not
+  // the body.
+  var i = source.indexOf('(', start);
+  if (i < 0) return '';
+  var parens = 0;
+  for (; i < source.length; i++) {
+    if (source[i] == '(') parens++;
+    if (source[i] == ')') {
+      parens--;
+      if (parens == 0) break;
+    }
+  }
+  var depth = 0;
+  var seenOpening = false;
+  for (var j = i; j < source.length; j++) {
+    final c = source[j];
+    if (c == '{') {
+      depth++;
+      seenOpening = true;
+    } else if (c == '}') {
+      depth--;
+      if (seenOpening && depth == 0) {
+        return source.substring(start, j + 1);
+      }
+    }
+  }
+  return source.substring(start);
+}
+
 /// Contract test for `.github/workflows/flutter_build.yml`.
 ///
 /// The CI pipeline is the only place several invariants are enforced (release
@@ -38,10 +88,10 @@ void main() {
   setUpAll(() {
     expect(workflowFile.existsSync(), isTrue);
     workflow = workflowFile.readAsStringSync();
-    jobNames = RegExp(r'^  ([A-Za-z0-9_-]+):$', multiLine: true)
-        .allMatches(workflow)
-        .map((m) => m.group(1)!)
-        .toList();
+    jobNames = RegExp(
+      r'^  ([A-Za-z0-9_-]+):$',
+      multiLine: true,
+    ).allMatches(workflow).map((m) => m.group(1)!).toList();
   });
 
   group('jobs', () {
@@ -63,15 +113,103 @@ void main() {
 
     test('the release only publishes after the APK smoke test passed', () {
       final release = job('release');
-      expect(
-        RegExp(r'needs: \[[^\]]*build[^\]]*\]').hasMatch(release),
-        isTrue,
-      );
+      expect(RegExp(r'needs: \[[^\]]*build[^\]]*\]').hasMatch(release), isTrue);
       expect(release, contains('android_smoke'));
       expect(
         release,
         contains('needs.android_smoke.result == \'success\''),
         reason: 'A skipped or failed smoke test must block publishing.',
+      );
+    });
+
+    test(
+      'the version metadata is committed before the release is published',
+      () {
+        // Publishing is the one irreversible, user-visible step, so it goes
+        // last. It used to run FIRST: a failed version commit (a rejected
+        // push, a rebase that did not apply) left a PUBLIC release published
+        // while `master` still carried the previous pubspec.yaml and
+        // app_version.json — so the referral links and the background update
+        // check kept pointing at the older version while the new APK was
+        // already downloadable.
+        final release = job('release');
+        final commit = release.indexOf('- name: Commit version bump');
+        final publish = release.indexOf('- name: Create GitHub release');
+        expect(commit, isNot(-1), reason: 'the version commit step is missing');
+        expect(publish, isNot(-1), reason: 'the release step is missing');
+        expect(
+          commit,
+          lessThan(publish),
+          reason:
+              'the version metadata must be committed before the release is '
+              'published, so a failed commit publishes nothing',
+        );
+      },
+    );
+
+    test('the version commit survives a concurrent master push', () {
+      // Several master pushes in a row start several release jobs, and they
+      // all bump the SAME two lines (pubspec.yaml's `version:` and
+      // app_version.json). The old step rebased its already-created commit
+      // onto the new master with `git pull --rebase`, and since both commits
+      // touch those two lines the rebase ALWAYS conflicted:
+      //   CONFLICT (content): Merge conflict in app_version.json
+      //   CONFLICT (content): Merge conflict in pubspec.yaml
+      //   error: could not apply af92f96... CI: Release 2.0.302
+      // `set -euo pipefail` then killed the step and the release was lost with
+      // nothing published. The commit must be REBUILT on the latest master
+      // instead of rebased.
+      final release = job('release');
+      // The name of the old command is quoted in the step's own comment (it
+      // must be, or nobody learns why the step changed), so the check looks at
+      // the executable lines only.
+      final releaseCode = release
+          .split('\n')
+          .where((line) => !line.trimLeft().startsWith('#'))
+          .join('\n');
+      expect(
+        releaseCode.contains('git pull --rebase'),
+        isFalse,
+        reason:
+            'The version commit must not be rebased: it always conflicts with '
+            'a concurrent release job and loses the release.',
+      );
+      expect(
+        releaseCode.contains('git reset --hard origin/master'),
+        isTrue,
+        reason:
+            'The version commit must be rebuilt on the latest master so it '
+            'contains the version bump and nothing else.',
+      );
+      expect(
+        releaseCode.contains('git fetch origin master'),
+        isTrue,
+        reason: 'The rebuild needs the latest master before it resets onto it.',
+      );
+    });
+
+    test('a stale release is never published after a newer one', () {
+      // The app reads the authoritative version from the GitHub
+      // `releases/latest` redirect, so publishing an OLDER version after a
+      // newer one would offer every user the older build. When master
+      // already carries a newer version, the older job must skip the publish.
+      final release = job('release');
+      expect(
+        release.contains('SKIP_STALE_RELEASE'),
+        isTrue,
+        reason:
+            'The release job must detect that master already carries a newer '
+            'version and skip publishing the stale one.',
+      );
+      final publish = release.indexOf('- name: Create GitHub release');
+      expect(publish, isNot(-1));
+      final publishStep = release.substring(publish);
+      expect(
+        publishStep,
+        contains("env.SKIP_STALE_RELEASE != 'true'"),
+        reason:
+            'The publish step must be guarded by the stale-version check, or a '
+            'stale release still ships.',
       );
     });
 
@@ -88,11 +226,24 @@ void main() {
     });
 
     test('the nightly schedule never publishes', () {
-      expect(
-        RegExp(r'cron:').hasMatch(workflow),
-        isTrue,
-        reason: 'A nightly E2E run keeps coverage from rotting between releases.',
-      );
+      // The schedule trigger is currently DISABLED on purpose (the block is
+      // commented out — "ci: disable nightly schedule until e2e stable": it
+      // needs live Firebase test accounts and emulator time). The old guard
+      // grepped the whole file for `cron:`, which matched the COMMENT that
+      // documents the disabled block, so the test stayed green while no
+      // nightly run existed at all.
+      //
+      // The trigger is now detected structurally, and the publish guards are
+      // asserted either way: they must be in place BEFORE the schedule is
+      // re-enabled, so the nightly run can never publish.
+      final scheduled = hasActiveScheduleTrigger(workflow);
+      if (scheduled) {
+        expect(
+          RegExp(r'^\s*-\s*cron:', multiLine: true).hasMatch(workflow),
+          isTrue,
+          reason: 'an active schedule trigger must carry a cron expression',
+        );
+      }
       for (final publishJob in ['build', 'release', 'build_web']) {
         expect(
           job(publishJob),
@@ -102,18 +253,34 @@ void main() {
       }
     });
 
+    test('a disabled nightly schedule stays documented', () {
+      // A disabled trigger must keep its documented form, so the intent
+      // ("re-enable once E2E is stable") is not lost and the guard above
+      // cannot silently drift into checking nothing at all.
+      if (hasActiveScheduleTrigger(workflow)) return;
+      final onBlock = workflow.split('\non:\n')[1].split('\njobs:\n')[0];
+      expect(
+        onBlock,
+        contains('# schedule:'),
+        reason: 'the disabled nightly trigger must stay visible as a comment',
+      );
+      expect(
+        onBlock,
+        contains('#   - cron:'),
+        reason: 'the disabled nightly trigger must keep its cron expression',
+      );
+    });
+
     test('the integration suite runs through the canonical runner', () {
       final integration = job('integration_test');
       expect(
         integration,
         contains('script: bash tool/run_integration_tests.sh'),
-        reason: 'The emulator action executes `script:` one line at a time; a '
+        reason:
+            'The emulator action executes `script:` one line at a time; a '
             'multi-line script silently only runs its first line.',
       );
-      expect(
-        File('tool/run_integration_tests.sh').existsSync(),
-        isTrue,
-      );
+      expect(File('tool/run_integration_tests.sh').existsSync(), isTrue);
     });
 
     test('a master push gates the release on a critical E2E subset', () {
@@ -121,12 +288,12 @@ void main() {
       expect(
         integration,
         contains("github.event_name == 'push'"),
-        reason: 'Every master push must be driven end-to-end before its APK '
+        reason:
+            'Every master push must be driven end-to-end before its APK '
             'can publish; a nightly-only suite lets a release ship untested.',
       );
       expect(integration, contains('E2E_FILES'));
-      final runner =
-          File('tool/run_integration_tests.sh').readAsStringSync();
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
       expect(
         runner,
         contains('E2E_FILES'),
@@ -135,7 +302,8 @@ void main() {
       expect(
         runner,
         contains('names a missing test file'),
-        reason: 'A typo in E2E_FILES must fail the job, not run zero files and '
+        reason:
+            'A typo in E2E_FILES must fail the job, not run zero files and '
             'report a false green.',
       );
       // Every file named by the release gate must exist, or the gate fails
@@ -151,12 +319,543 @@ void main() {
       }
     });
 
+    test('E2E files that write to the device storage clean it up first', () {
+      // The app's private storage survives an emulator restart — and the
+      // runner restarts the emulator between files — so anything a file
+      // writes there is still there for the NEXT run of that file. Firestore
+      // is wiped between runs; the device's files are not.
+      //
+      // `full_backup_test` wrote an automatic snapshot into the app's
+      // documents directory. On its second run that stale snapshot was still
+      // there, and the shrink-guard correctly refused to overwrite the "more
+      // complete" copy (overwriting it is what destroyed the only local
+      // backup on 2026-10-21) — so the write returned false and the file
+      // failed, having passed on the first run.
+      //
+      // The fix belongs in the TEST, not in the guard: a data-loss guard must
+      // never be weakened to make a test pass.
+      final source = File(
+        'integration_test/full_backup_test.dart',
+      ).readAsStringSync();
+
+      expect(
+        source,
+        contains('clearLocalSnapshot'),
+        reason:
+            'The file must clear the device storage it writes to, or it '
+            'fails on every run after the first.',
+      );
+
+      // It must be cleared BEFORE the write, not only after: the stale copy
+      // from the previous run is what blocks the write.
+      final clearIndex = source.indexOf('clearLocalSnapshot');
+      final writeIndex = source.indexOf('writeLocalSnapshot');
+      expect(
+        clearIndex,
+        isNonNegative,
+        reason: 'The device storage must be cleared.',
+      );
+      expect(writeIndex, isNonNegative);
+      expect(
+        clearIndex,
+        lessThan(writeIndex),
+        reason:
+            'The storage must be cleared BEFORE the write — clearing it '
+            'only afterwards leaves the stale copy in place for the next run.',
+      );
+    });
+
     test('integration job must not be permanently disabled', () {
       final integration = job('integration_test');
+      // The E2E suite is opt-in: it runs on an explicit `workflow_dispatch`
+      // with the `run_integration_tests` input turned on. It is NOT hard-disabled
+      // any more — `if: ${{ false }}` meant the dispatch input could never
+      // start it, so the suite had never run in CI at all.
+      //
+      // The old guard looked for the literal "false &&", a pattern the
+      // workflow never used: the job was switched off with `if: ${{ false }}`.
+      // The guard therefore stayed green no matter what the job's `if:` said
+      // — it could not detect a real disable at all.
+      //
+      // The disable is now detected structurally. Exactly ONE job-level `if:`
+      // may switch the job off, it must be the explicit `${{ false }}` marker,
+      // and the release gate must be consistent with the job's state.
+      final explicitFalse = RegExp(
+        r'^\s*if:\s*\$\{\{\s*false\s*\}\}',
+        multiLine: true,
+      ).allMatches(integration);
+      final booleanFalse = RegExp(
+        r'^\s*if:\s*false\s*$',
+        multiLine: true,
+      ).allMatches(integration);
+      final disables = explicitFalse.length + booleanFalse.length;
+      expect(
+        disables,
+        lessThanOrEqualTo(1),
+        reason:
+            'The integration job must not be switched off by more than one '
+            'condition — a second disable hides the first.',
+      );
       expect(
         integration.contains('false &&'),
         isFalse,
         reason: 'Integration tests must not be disabled with "false &&".',
+      );
+
+      final disabled = disables == 1;
+      if (disabled) {
+        // Disabled: the publish gate has to tolerate the skipped run.
+        expect(
+          job('build'),
+          contains("needs.integration_test.result == 'skipped'"),
+          reason:
+              'a deliberately disabled E2E suite must leave the release gate '
+              'open — otherwise every release is blocked',
+        );
+      } else {
+        // Enabled: the suite is a real gate and must be able to block.
+        expect(
+          job('build'),
+          contains("needs.integration_test.result == 'success'"),
+          reason:
+              'an enabled E2E suite must be able to block the release; a '
+              'skipped run must not be enough',
+        );
+      }
+    });
+
+    test('the integration job runs on an explicit dispatch, not on every push', () {
+      final integration = job('integration_test');
+      expect(
+        integration,
+        contains('github.event_name == \'workflow_dispatch\''),
+        reason:
+            'The E2E suite must be opt-in via workflow_dispatch. Running it on '
+            'every master push would gate a release on a multi-hour job.',
+      );
+      expect(
+        integration,
+        contains('inputs.run_integration_tests == true'),
+        reason:
+            'The dispatch input must actually start the job — the `run_integration_tests` '
+            'input existed while the job was hard-disabled, so it never did anything.',
+      );
+      // The release gate has to tolerate the skipped run: the job is skipped on
+      // every event except an explicit dispatch.
+      expect(
+        job('build'),
+        contains("needs.integration_test.result == 'skipped'"),
+        reason:
+            'The E2E job is skipped on normal pushes; the release gate must '
+            'tolerate that or every release is blocked.',
+      );
+    });
+
+    test('the emulator GPU mode is one overridable setting, used everywhere', () {
+      // The software renderer (`swiftshader_indirect`, the emulator's legacy
+      // alias for `swiftshader`) SEGFAULTS on some desktop graphics stacks:
+      // the emulator dies with SIGSEGV before it registers with adb, so every
+      // E2E file is skipped as "emulator dead" and the run reports
+      // "0 failed, 22 skipped" instead of the truth. A workstation with a
+      // usable GPU has to be able to switch renderers.
+      //
+      // So the mode is a single env var, read by BOTH the action's launch
+      // options and the runner script's per-file restarts. If the two
+      // disagreed, the first file would run on one renderer and every later
+      // file on another.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+
+      expect(
+        workflow,
+        contains('E2E_GPU_MODE'),
+        reason: 'The GPU mode must be a single, overridable setting.',
+      );
+      expect(
+        runner,
+        contains('E2E_GPU_MODE'),
+        reason:
+            'The E2E runner must honour the same GPU mode the workflow used to '
+            'launch the emulator.',
+      );
+
+      // Every `emulator-options:` line in the workflow must take the mode from
+      // that variable instead of hard-coding one.
+      final optionLines = workflow
+          .split('\n')
+          .where((line) => line.trimLeft().startsWith('emulator-options:'))
+          .toList();
+      expect(
+        optionLines,
+        isNotEmpty,
+        reason: 'The workflow must boot an emulator somewhere.',
+      );
+      for (final line in optionLines) {
+        expect(
+          line,
+          contains(r'-gpu ${{ env.E2E_GPU_MODE }}'),
+          reason:
+              'Every emulator launch must use the shared GPU mode, otherwise a '
+              'workstation that needs a different renderer silently boots one '
+              'renderer and restarts with another. Found: $line',
+        );
+      }
+
+      // The runner's default must match the workflow's default, so a run that
+      // does not set the variable behaves identically on both.
+      final workflowDefault = RegExp(
+        r'E2E_GPU_MODE:\s*"([^"]+)"',
+      ).firstMatch(workflow)?.group(1);
+      final runnerDefault = RegExp(
+        r'E2E_GPU_MODE="\$\{E2E_GPU_MODE:-([^}]+)\}"',
+      ).firstMatch(runner)?.group(1);
+      expect(workflowDefault, isNotNull);
+      expect(runnerDefault, isNotNull);
+      expect(
+        runnerDefault,
+        workflowDefault,
+        reason:
+            'The runner script and the workflow must default to the same GPU '
+            'mode, or a local run and a CI run render differently.',
+      );
+    });
+
+    test('the E2E viewport is pinned to one screen size, everywhere', () {
+      // The E2E suite is written for ONE viewport: 1080x2400 @ 420dpi is
+      // 411x914 logical pixels. The CI runner image's AVD is created without
+      // a hardware profile, so it gets the SDK's default 320x640 mdpi
+      // screen — a completely different layout.
+      //
+      // A viewport mismatch is SILENT: the app runs, the tests launch, and
+      // the failures look like app bugs (a field that scrolls out of view
+      // makes the tap miss it -> "The IME never attached to the field"; a
+      // card that never renders makes the file time out waiting for it).
+      // The first CI dispatch produced 14 such failures out of 26 files.
+      //
+      // So the size must be pinned in the AVD config (the runner restarts
+      // the emulator per file with `-avd <name>` and no skin flags, so a
+      // command-line flag would only apply to the FIRST file), and the
+      // runner must assert the viewport after every boot.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+      final pinScript = File('tool/ci_emulator_config.sh');
+
+      expect(
+        pinScript.existsSync(),
+        isTrue,
+        reason: 'The AVD config that pins the CI screen must exist.',
+      );
+      expect(
+        workflow,
+        contains('pre-emulator-launch-script: bash tool/ci_emulator_config.sh'),
+        reason:
+            'The AVD must be pinned BEFORE the first launch — the runner '
+            'script restarts the emulator per file with `-avd`, so the size '
+            'has to live in the AVD config, not in a launch flag.',
+      );
+
+      // The runner must assert the viewport, not just hope for it: a silent
+      // mismatch is exactly what produced 14 bogus app failures.
+      expect(
+        runner,
+        contains('assert_viewport'),
+        reason: 'The runner must fail loudly on a viewport mismatch.',
+      );
+      expect(
+        runner,
+        contains('E2E_EXPECT_WIDTH'),
+        reason:
+            'The expected viewport must be overridable, like the GPU '
+            'mode, so a developer can point the suite at another screen.',
+      );
+
+      // The workflow, the pin script and the runner must all name the SAME
+      // screen — three copies of the number that can drift is the failure
+      // mode this whole mechanism exists to prevent.
+      final workflowWidth = RegExp(
+        r'E2E_EXPECT_WIDTH:\s*"([^"]+)"',
+      ).firstMatch(workflow)?.group(1);
+      final runnerWidth = RegExp(
+        r'E2E_EXPECT_WIDTH="\$\{E2E_EXPECT_WIDTH:-([^}]+)\}"',
+      ).firstMatch(runner)?.group(1);
+      final scriptWidth = RegExp(
+        r'E2E_EXPECT_WIDTH:-([0-9]+)\}',
+      ).firstMatch(pinScript.readAsStringSync())?.group(1);
+
+      expect(workflowWidth, isNotNull);
+      expect(runnerWidth, isNotNull);
+      expect(scriptWidth, isNotNull);
+      expect(
+        runnerWidth,
+        workflowWidth,
+        reason: 'The workflow and the runner must expect the same width.',
+      );
+      expect(
+        scriptWidth,
+        workflowWidth,
+        reason:
+            'The AVD pin and the post-boot assertion must name the same '
+            'width, or the assertion fails on a screen the script just set.',
+      );
+
+      // The expected logical size must be the one the suite is written for.
+      // 1080x2400 @ 420dpi is 411x914 logical.
+      final density = RegExp(
+        r'E2E_EXPECT_DENSITY:\s*"([^"]+)"',
+      ).firstMatch(workflow)?.group(1);
+      expect(density, isNotNull);
+      final logicalWidth =
+          (int.parse(workflowWidth!) * 160) ~/ int.parse(density!);
+      expect(
+        logicalWidth,
+        411,
+        reason:
+            'The E2E suite is written against a 411-logical-pixel-wide '
+            'screen. Changing the viewport means the suite has to be '
+            're-validated on the new one.',
+      );
+    });
+
+    test(
+      'the E2E runner pre-grants the runtime permissions the app asks for',
+      () {
+        // The location permission prompt is MODAL. An automated test has nobody
+        // to tap "Allow", so the app's first render — which waits for the geo
+        // lookup — never completes and the Wealth Builder stays on its skeleton
+        // grid forever. That is what failed 6 of the 26 CI files.
+        //
+        // `pm grant` only works on an INSTALLED package, and `flutter test`
+        // installs the APK as part of running a file. So the runner has to
+        // install the app itself, before the first file, and grant the
+        // permissions there.
+        final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+
+        expect(
+          runner,
+          contains('pm grant'),
+          reason:
+              'The runner must grant the runtime permissions the app would '
+              'otherwise ask for at runtime — a modal prompt has no one to '
+              'answer it in an automated test.',
+        );
+        expect(runner, contains('ACCESS_FINE_LOCATION'));
+        expect(runner, contains('ACCESS_COARSE_LOCATION'));
+        expect(
+          runner,
+          contains('pm path'),
+          reason:
+              '`pm grant` fails on a package that is not installed, so the '
+              'runner must make sure the app is on the device first.',
+        );
+        expect(
+          runner,
+          contains('adb install'),
+          reason:
+              'The runner must install the app before granting the '
+              'permissions.',
+        );
+
+        // The grant has to happen for EVERY file, not once: the launch-retry
+        // path runs `pm clear`, which resets the runtime permissions.
+        final prepareCalls = RegExp(
+          r'^\s*prepare_app\s*$',
+          multiLine: true,
+        ).allMatches(runner).length;
+        expect(
+          prepareCalls,
+          greaterThanOrEqualTo(1),
+          reason: 'The preparation must be invoked from the runner.',
+        );
+        expect(
+          runner,
+          contains('pm clear'),
+          reason:
+              'The launch-retry path wipes the app sandbox — and with it '
+              'the runtime permissions, which then have to be granted again.',
+        );
+      },
+    );
+
+    test('the E2E runner gives every file enough time to finish', () {
+      // `wealth_sweep_1/2/3_test` each drive seven add-verify-delete round
+      // trips through the Wealth Builder. On CI's software renderer that took
+      // 14+ minutes, and the old 15-minute kill landed DURING the
+      // finalization of a test that had already passed ("##[group***✅" then
+      // "🎉 0 tests passed.") — the runner then reported a launch-level
+      // failure for a green test.
+      //
+      // A timeout that fires while the tool is finalizing is a HARNESS
+      // failure, not an app failure: it turns a green file red.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+
+      final timeoutMatch = RegExp(
+        r'timeout\s+"\$\{E2E_FILE_TIMEOUT_MIN:-(\d+)\}m"',
+      ).firstMatch(runner);
+      expect(
+        timeoutMatch,
+        isNotNull,
+        reason:
+            'The per-file timeout must be a single, overridable '
+            'setting — hard-coded values drift between the run and the '
+            'failure message.',
+      );
+      final minutes = int.parse(timeoutMatch!.group(1)!);
+      expect(
+        minutes,
+        greaterThanOrEqualTo(25),
+        reason:
+            'The slowest file needs more than 15 minutes on the software '
+            'renderer, so the timeout must leave room for the finalization '
+            'that follows the last assertion.',
+      );
+
+      // The failure message must quote the SAME value, or the report says
+      // "15m timeout" for a 25-minute run.
+      expect(
+        runner,
+        contains(r'launch_reason="${E2E_FILE_TIMEOUT_MIN:-25}m timeout'),
+        reason:
+            'The launch-failure reason must use the same timeout value '
+            'as the run itself.',
+      );
+      expect(
+        runner,
+        isNot(contains('launch_reason="15m timeout')),
+        reason: 'The hard-coded 15m message is stale.',
+      );
+    });
+
+    test('a target under the floating nav bar is not "on screen"', () {
+      // The bottom navigation bar is a FLOATING OVERLAY: the body scrolls
+      // BEHIND it (`extendBody: true` in `adaptive_scaffold.dart`). A target
+      // whose centre sits below the bar's top edge is covered by it, so a tap
+      // there lands on the NAV and not on the target — and the test then waits
+      // for a marker that can never appear.
+      //
+      // This is the bottom-edge twin of the status-bar trap (the Android
+      // status bar owns the top ~24 logical px, the nav pill the bottom
+      // ~86). The old 24 px margin let a covered target pass every geometric
+      // check: the CI screenshot proved it — "Outstanding" was under the nav
+      // pill.
+      final reachability = File(
+        'integration_test/reachability.dart',
+      ).readAsStringSync();
+      final helpers = File(
+        'integration_test/test_helpers.dart',
+      ).readAsStringSync();
+
+      // The logic lives in its own file so it can be UNIT tested: the
+      // helpers file is a 2 000-line harness that a widget test cannot
+      // import without dragging the whole app bootstrap in.
+      expect(File('integration_test/reachability.dart').existsSync(), isTrue);
+      expect(
+        reachability,
+        contains('ModalRoute.of'),
+        reason:
+            'A target inside a modal route (a bottom sheet) is drawn OVER '
+            'the nav bar, so it is never covered — the route check keeps the '
+            'bar from shrinking the band for the sheet fields.',
+      );
+      expect(
+        reachability,
+        contains('isWithinElement'),
+        reason:
+            'The nav bar\'s OWN children (the tab icons) are ON the bar, '
+            'not under it. Excluding them would break `tapNavTab` — i.e. '
+            'every test that switches tabs.',
+      );
+
+      // The reachability check itself: it must consult the overlay, and it
+      // must NOT use the plain bottom margin (that is the check that let the
+      // covered target through).
+      final reachable = _functionBody(reachability, 'bool isReachable(');
+      expect(
+        reachable,
+        contains('isCoveredByOverlay'),
+        reason: 'The reachability check must consult the overlay.',
+      );
+      expect(
+        reachable,
+        contains('isInsideView'),
+        reason:
+            'The reachability check must enforce the view bound. The overlay '
+            'check is an ADDITIONAL exclusion, not a replacement for it.',
+      );
+      expect(
+        reachable,
+        isNot(contains('size.height - margin')),
+        reason:
+            'The plain bottom margin is the check that let a nav-covered '
+            'target through.',
+      );
+
+      // The overlay exclusion does NOT REPLACE the view bound. It replaced
+      // it for a while, and on a pushed screen (the General settings screen
+      // has no nav bar at all) the bottom bound vanished: a target ~1300 px
+      // down the list was called "reachable", the scroll helper returned
+      // without scrolling, and the tap landed on nothing. The two checks are
+      // INDEPENDENT exclusions.
+      final insideView = _functionBody(reachability, 'bool isInsideView(');
+      expect(
+        insideView,
+        contains('rect.center.dy > size.height'),
+        reason:
+            'The target must be inside the VIEW. The overlay check is an '
+            'additional exclusion, not a replacement for the view bound.',
+      );
+
+      // The overlay exclusion is GEOMETRIC: the pill's background only
+      // absorbs a tap over its rounded rectangle, so the hit test cannot
+      // see the corner arcs or the margin strip around it.
+      final coveredByOverlay = _functionBody(
+        reachability,
+        'bool isCoveredByOverlay(',
+      );
+      expect(
+        coveredByOverlay,
+        contains('center.dy > coverTop'),
+        reason:
+            'A target whose centre is below the overlay\'s top edge is '
+            'covered by it and must not be treated as reachable.',
+      );
+
+      // "On screen" is not the same thing as "reachable": a target can be
+      // inside the view and still be painted over. The hit test is the
+      // honest criterion — it is exactly what the framework does with the
+      // pointer event.
+      expect(
+        reachable,
+        contains('isHitTestable'),
+        reason:
+            'The reachability check must verify that a tap at the '
+            "target's centre would actually reach it.",
+      );
+      expect(
+        reachability,
+        contains('isRenderObjectAncestorOfTarget'),
+        reason:
+            'The hit test must use the framework\'s own ancestor check — '
+            'the same one Flutter uses for `warnIfMissed` — so the harness '
+            'and the framework agree about what "the tap arrived" means.',
+      );
+
+      // The helpers must pass the REAL nav bar as the overlay, and both
+      // helpers must share that ONE check, or they drift apart again.
+      final wrapper = _functionBody(helpers, 'bool _isReachable(');
+      expect(
+        wrapper,
+        contains('find.byType(BottomNavBar)'),
+        reason: 'The overlay is the app\'s floating nav bar.',
+      );
+      final scroll = _functionBody(helpers, 'Future<bool> scrollUntilVisible(');
+      expect(
+        scroll,
+        contains('_isReachable'),
+        reason: 'The scroll helper must use the shared reachability check.',
+      );
+      final tap = _functionBody(helpers, 'Future<void> tapWhenVisible(');
+      expect(
+        tap,
+        contains('_isReachable'),
+        reason: 'The tap helper must use the shared reachability check.',
       );
     });
 
@@ -166,7 +865,8 @@ void main() {
       expect(
         File('tool/smoke_release_apk.sh').existsSync(),
         isTrue,
-        reason: 'R8 minify is ON: a release-only crash is invisible to every '
+        reason:
+            'R8 minify is ON: a release-only crash is invisible to every '
             'debug-build test.',
       );
     });
@@ -176,7 +876,8 @@ void main() {
         expect(
           job(name),
           contains("github.ref == 'refs/heads/master'"),
-          reason: '$name must not publish from a manually dispatched feature '
+          reason:
+              '$name must not publish from a manually dispatched feature '
               'branch.',
         );
       }
@@ -186,7 +887,8 @@ void main() {
       expect(
         job('integration_test'),
         contains('Validate E2E credentials'),
-        reason: 'Empty dart-defines surface as a misleading '
+        reason:
+            'Empty dart-defines surface as a misleading '
             'firebase_auth/channel-error after the emulator has booted.',
       );
     });
@@ -220,7 +922,8 @@ void main() {
       expect(
         deploy.indexOf('--dry-run'),
         lessThan(deploy.indexOf('Deploy Firestore rules')),
-        reason: 'The dry run must compile the rules before anything is written.',
+        reason:
+            'The dry run must compile the rules before anything is written.',
       );
       // This project stays on the Spark plan, where Cloud Storage cannot be
       // provisioned: `--only storage` always aborts with "Firebase Storage has
@@ -229,16 +932,16 @@ void main() {
       expect(
         deploy,
         isNot(contains(',storage')),
-        reason: 'No Storage bucket exists on Spark; adding the target aborts '
+        reason:
+            'No Storage bucket exists on Spark; adding the target aborts '
             'the whole deploy.',
       );
       expect(deploy, contains('Deploy Firestore rules and indexes'));
       expect(
         deploy,
-        contains(
-          r'FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}',
-        ),
-        reason: 'The deploy token is read from the environment, never a script.',
+        contains(r'FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}'),
+        reason:
+            'The deploy token is read from the environment, never a script.',
       );
     });
 
@@ -260,7 +963,8 @@ void main() {
       expect(
         job('test'),
         contains('flutter build web --release'),
-        reason: 'dart2js rejects types the analyzer accepts; that error must '
+        reason:
+            'dart2js rejects types the analyzer accepts; that error must '
             'fail the PR, not the post-merge deploy.',
       );
       expect(job('build_web'), contains('flutter build web --release'));
@@ -276,14 +980,15 @@ void main() {
 
   group('security', () {
     test('the workflow token is read-only by default', () {
-      final permissions = workflow.split('\npermissions:\n')[1].split(
-            RegExp(r'^[A-Za-z]', multiLine: true),
-          )[0];
+      final permissions = workflow
+          .split('\npermissions:\n')[1]
+          .split(RegExp(r'^[A-Za-z]', multiLine: true))[0];
       expect(permissions, contains('contents: read'));
       expect(
         workflow,
         isNot(contains('pages: write')),
-        reason: 'peaceiris/actions-gh-pages pushes a branch; it never uses the '
+        reason:
+            'peaceiris/actions-gh-pages pushes a branch; it never uses the '
             'Pages API.',
       );
       expect(workflow, isNot(contains('id-token: write')));
@@ -324,16 +1029,21 @@ void main() {
       expect(
         workflow,
         isNot(contains("echo '\${{ secrets.")),
-        reason: 'A secret interpolated into `run:` is rendered into the script '
+        reason:
+            'A secret interpolated into `run:` is rendered into the script '
             'and breaks on quotes.',
       );
       expect(workflow, isNot(contains('echo "\${{ secrets.')));
       expect(workflow, contains(r'$UPLOAD_KEYSTORE'));
-      expect(workflow, contains('UPLOAD_KEYSTORE: \${{ secrets.UPLOAD_KEYSTORE }}'));
+      expect(
+        workflow,
+        contains('UPLOAD_KEYSTORE: \${{ secrets.UPLOAD_KEYSTORE }}'),
+      );
       // The google-services secret is forwarded as a composite-action input,
       // where it is read from the environment (`$GS_JSON`).
-      final setupAction =
-          File('.github/actions/android-setup/action.yml').readAsStringSync();
+      final setupAction = File(
+        '.github/actions/android-setup/action.yml',
+      ).readAsStringSync();
       expect(setupAction, contains(r'$GS_JSON'));
       // action.yml is itself a template — every `${{ … }}` in it is evaluated,
       // including inside `description:`. A `secrets.` reference there fails the
@@ -376,10 +1086,9 @@ void main() {
       );
       expect(
         job('release'),
-        contains(
-          "github.event.head_commit.committer.name != 'GitHub Actions'",
-        ),
-        reason: 'The loop guard must key on the committer identity, not on a '
+        contains("github.event.head_commit.committer.name != 'GitHub Actions'"),
+        reason:
+            'The loop guard must key on the committer identity, not on a '
             'case-insensitive message match.',
       );
     });

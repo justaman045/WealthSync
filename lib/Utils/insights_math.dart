@@ -19,6 +19,7 @@ import 'package:money_control/Models/cateogary.dart';
 import 'package:money_control/Models/recurring_payment_model.dart';
 import 'package:money_control/Models/transaction.dart';
 import 'package:money_control/Utils/bills_math.dart';
+import 'package:money_control/Utils/transaction_role.dart';
 import 'package:money_control/Utils/wealth_math.dart';
 
 /// Lowercased, trimmed aggregation key. Transactions store whatever casing the
@@ -335,6 +336,17 @@ MonthInsights buildMonthInsights({
   final todayKey = DateTime(ref.year, ref.month, ref.day);
 
   for (final tx in transactions) {
+    // Spend aggregation only counts the user's own expense rows. The model
+    // receives the FULL transaction list (income included) so that
+    // computeExpectedIncome can see salary credits; without this guard an
+    // income row would be added to category spend via amount.abs().
+    //
+    // `isExpenseForUser` is the one resolver: a self-transfer (the user is
+    // BOTH sender and recipient) is not spending, so it cannot consume a
+    // budget or the daily limit. Note the AMOUNT basis here stays the raw
+    // `amount` — the budget measures what the transaction was for, not what
+    // landed net (see AGENTS.md, "Money semantics").
+    if (!isExpenseForUser(tx, uid)) continue;
     final d = tx.date;
     if (d.isBefore(historyFloor)) continue;
 
@@ -388,8 +400,12 @@ MonthInsights buildMonthInsights({
   // ------------------------------------------------------
   // 3. Historical months (excluding current).
   // ------------------------------------------------------
+  // History is the months BEFORE this one. A row dated in a future month is
+  // scheduled spending, not history — including it here gave the newest
+  // (future) month the highest weight and inflated the forecast baseline.
+  // The per-category history filter below already used this same bound.
   final pastMonthKeys = monthlyTotal.keys
-      .where((k) => k != currentKey)
+      .where((k) => k < currentKey)
       .toList()
     ..sort((a, b) => b.compareTo(a));
 

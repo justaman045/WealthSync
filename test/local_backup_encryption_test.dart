@@ -25,6 +25,7 @@ void main() {
     String id, {
     double amount = -100,
     String note = 'Coffee',
+    String senderId = 'uid-a',
   }) =>
       {
         'id': id,
@@ -33,9 +34,21 @@ void main() {
         // The real `_fetchAll` converts Firestore types to JSON-safe values
         // before this point, so the mirror only ever holds encodable data.
         'date': '2026-01-02T00:00:00.000Z',
+        // The owner's uid: it is what proves a legacy slot belongs to this
+        // account (the legacy storage name is not unique per address).
+        'senderId': senderId,
       };
 
   Future<File> slot(String name) async => File('${tempDir.path}/$name');
+
+  /// The live mirror's file name, taken from the service so the test cannot
+  /// drift from the storage naming (which carries a digest of the address).
+  String mirrorName(String email) =>
+      LocalBackupService.debugTransactionsFileName(email);
+
+  /// The preserved pre-deletion slot's file name.
+  String preservedName(String email) =>
+      LocalBackupService.debugPreservedFileName(email);
 
   setUp(() async {
     tempDir = await Directory.systemTemp.createTemp('wealthsync_mirror_test');
@@ -62,7 +75,7 @@ void main() {
         force: true,
       );
 
-      final raw = await (await slot('tx_a_b_com.json')).readAsString();
+      final raw = await (await slot(mirrorName('a@b.com'))).readAsString();
       expect(
         BackupCipher.isSealed(raw),
         isTrue,
@@ -111,7 +124,8 @@ void main() {
         force: true,
       );
 
-      final preserved = await (await slot('txprev_a_b_com.json')).readAsString();
+      final preserved =
+          await (await slot(preservedName('a@b.com'))).readAsString();
       expect(
         BackupCipher.isSealed(preserved),
         isTrue,
@@ -129,7 +143,7 @@ void main() {
       // A file written by another install (different keystore key), or one
       // corrupted on disk. It must not throw and must not present the user with
       // a decode error they cannot act on.
-      await (await slot('tx_a_b_com.json')).writeAsString(
+      await (await slot(mirrorName('a@b.com'))).writeAsString(
         '${BackupCipher.prefix}${base64Encode(List<int>.filled(48, 9))}',
       );
 
@@ -143,7 +157,7 @@ void main() {
     test('a legacy plaintext mirror still restores and is re-sealed', () async {
       // The pre-encryption file must keep working: "an unreadable backup is the
       // failure this whole area exists to prevent" applies to old files too.
-      await (await slot('tx_a_b_com.json'))
+      await (await slot(mirrorName('a@b.com')))
           .writeAsString(jsonEncode([tx('old', note: 'Legacy')]));
 
       final read =
@@ -158,8 +172,93 @@ void main() {
         force: true,
       );
 
-      final raw = await (await slot('tx_a_b_com.json')).readAsString();
+      final raw = await (await slot(mirrorName('a@b.com'))).readAsString();
       expect(BackupCipher.isSealed(raw), isTrue);
+    });
+
+    test('a mirror that cannot be sealed leaves the previous copy untouched',
+        () async {
+      // The keystore is unavailable (a device restore, a broken keystore). The
+      // mirror is a complete copy of the user's history, so the write fails
+      // closed — and the PREVIOUS sealed copy must survive: it is the only
+      // local copy of the history.
+      LocalBackupService.fetchOverride = (_) async => [tx('t1'), tx('t2')];
+      await LocalBackupService.backupUserTransactions(
+        'a@b.com',
+        reportErrors: false,
+        force: true,
+      );
+      final before = await (await slot(mirrorName('a@b.com'))).readAsString();
+      expect(BackupCipher.isSealed(before), isTrue);
+
+      BackupCipher.setKeyUnavailableForTest(true);
+      LocalBackupService.fetchOverride = (_) async => [tx('t3')];
+      await LocalBackupService.backupUserTransactions(
+        'a@b.com',
+        reportErrors: false,
+        force: true,
+      );
+
+      final after = await (await slot(mirrorName('a@b.com'))).readAsString();
+      expect(
+        after,
+        before,
+        reason: 'the mirror must not be replaced by a payload that could not '
+            'be sealed',
+      );
+    });
+
+    test('a backup that could not be sealed is not recorded as a success',
+        () async {
+      // The throttle keeps the automatic backup from running after every
+      // write. A run that wrote NOTHING must not count as a success, or the
+      // next backup would be held back for the whole interval while the
+      // mirror stayed stale.
+      LocalBackupService.minInterval = const Duration(hours: 1);
+      BackupCipher.setKeyUnavailableForTest(true);
+
+      var fetches = 0;
+      LocalBackupService.fetchOverride = (_) async {
+        fetches += 1;
+        return [tx('t1')];
+      };
+
+      await LocalBackupService.backupUserTransactions(
+        'a@b.com',
+        reportErrors: false,
+      );
+      await LocalBackupService.backupUserTransactions(
+        'a@b.com',
+        reportErrors: false,
+      );
+
+      expect(
+        fetches,
+        2,
+        reason: 'the second run was throttled as if the first one had '
+            'succeeded',
+      );
+    });
+
+    test('a mirror written before the collision fix is still found', () async {
+      // The pre-collision-fix file name is the readable address alone. An
+      // install that wrote one before the fix must still find it — the
+      // preserved pre-deletion snapshot has no automatic rebuild from the
+      // cloud, so an orphaned file would be the only copy of the history a
+      // mass deletion removed.
+      //
+      // It is only claimed when this account can PROVE it owns it: the legacy
+      // name is not unique per address, so the file may hold another
+      // account's mirror (see local_backup_collision_test.dart).
+      LocalBackupService.ownerUidOverride = (email) => 'uid-a';
+      final legacy = File('${tempDir.path}/tx_a_b_com.json');
+      await legacy.writeAsString(jsonEncode([tx('old', note: 'Legacy')]));
+
+      final read =
+          await LocalBackupService.readUserTransactionsBackup('a@b.com');
+      expect(read, hasLength(1));
+      expect(read.single['note'], 'Legacy');
+      expect(await LocalBackupService.hasUserBackup('a@b.com'), isTrue);
     });
   });
 }
