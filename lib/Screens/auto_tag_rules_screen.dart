@@ -97,49 +97,77 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
   Future<void> _addKeyword(String category) async {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final ctrl = TextEditingController();
+    // Why the last attempt was rejected (null when there is nothing to
+    // report). A dialog is not a StatefulWidget by itself, so the error
+    // state lives here and is shown through a StatefulBuilder.
+    String? error;
     final dialog = showDialog(
       context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: isDark ? AppColors.darkSurface : AppColors.lightSurface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20.r)),
-        title: Text(
-          "Add keyword to $category",
-          style: AppType.bodyLarge(isDark ? Colors.white : AppColors.lightTextPrimary),
-        ),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          style: TextStyle(color: isDark ? Colors.white : AppColors.lightTextPrimary),
-          decoration: InputDecoration(
-            hintText: "e.g. amazon, swiggy",
-            hintStyle: TextStyle(color: isDark ? Colors.white38 : AppColors.lightTextTertiary),
-            filled: true,
-            fillColor: isDark ? Colors.white.withValues(alpha: 0.07) : Colors.black.withValues(alpha: 0.049),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12.r),
-              borderSide: BorderSide.none,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: isDark
+              ? AppColors.darkSurface
+              : AppColors.lightSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20.r),
+          ),
+          title: Text(
+            "Add keyword to $category",
+            style: AppType.bodyLarge(
+              isDark ? Colors.white : AppColors.lightTextPrimary,
             ),
           ),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            style: TextStyle(
+              color: isDark ? Colors.white : AppColors.lightTextPrimary,
+            ),
+            decoration: InputDecoration(
+              hintText: "e.g. amazon, swiggy",
+              hintStyle: TextStyle(
+                color: isDark ? Colors.white38 : AppColors.lightTextTertiary,
+              ),
+              filled: true,
+              fillColor: isDark
+                  ? Colors.white.withValues(alpha: 0.07)
+                  : Colors.black.withValues(alpha: 0.049),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12.r),
+                borderSide: BorderSide.none,
+              ),
+              // The rejection is REPORTED here: the bare `return` below left
+              // the dialog open with NOTHING happening, so an empty keyword
+              // was indistinguishable from a dead Add button.
+              errorText: error,
+            ),
+          ),
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(AppLocalizations.of(context)!.cancel),
+            ),
+            TextButton(
+              onPressed: () {
+                final kw = ctrl.text.trim().toLowerCase();
+                if (kw.isEmpty) {
+                  setDialogState(() => error = AppStrings.keywordRequired);
+                  return;
+                }
+                Navigator.pop(context);
+                setState(() {
+                  _userRules[category] = [...(_userRules[category] ?? []), kw];
+                  _rules[category] = [...(_rules[category] ?? []), kw];
+                });
+                _save();
+              },
+              child: Text(
+                AppStrings.add,
+                style: TextStyle(color: AppColors.secondary),
+              ),
+            ),
+          ],
         ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.pop(context),
-            child: Text(AppLocalizations.of(context)!.cancel),
-          ),
-          TextButton(
-            onPressed: () {
-              final kw = ctrl.text.trim().toLowerCase();
-              if (kw.isEmpty) return;
-              Navigator.pop(context);
-              setState(() {
-                _userRules[category] = [...(_userRules[category] ?? []), kw];
-                _rules[category] = [...(_rules[category] ?? []), kw];
-              });
-              _save();
-            },
-            child: Text(AppStrings.add, style: TextStyle(color: AppColors.secondary)),
-          ),
-        ],
       ),
     );
     try {
@@ -152,7 +180,9 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
   void _removeKeyword(String category, String keyword) {
     if (_isDefault(category, keyword)) {
       ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(content: Text(AppLocalizations.of(context)!.defaultRulesCanTDeleted)),
+        SnackBar(
+          content: Text(AppLocalizations.of(context)!.defaultRulesCanTDeleted),
+        ),
       );
       return;
     }
@@ -168,53 +198,91 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
   Future<void> _addCategory() async {
     final isDark = Theme.of(context).brightness == Brightness.dark;
     final ctrl = TextEditingController();
+    // Why the last attempt was rejected (null when there is nothing to
+    // report). A dialog is not a StatefulWidget by itself, so the error
+    // state lives here and is shown through a StatefulBuilder.
+    String? error;
     final dialog = showDialog(
       context: context,
-      builder: (_) => AlertDialog(
-        backgroundColor: isDark ? AppColors.darkSurface : AppColors.lightSurface,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(20.r)),
-        title: Text(AppLocalizations.of(context)!.newCategory2, style: AppType.bodyLarge(isDark ? Colors.white : AppColors.lightTextPrimary)),
-        content: TextField(
-          controller: ctrl,
-          autofocus: true,
-          style: TextStyle(color: isDark ? Colors.white : AppColors.lightTextPrimary),
-          decoration: InputDecoration(
-            hintText: "e.g. Healthcare",
-            hintStyle: TextStyle(color: isDark ? Colors.white38 : AppColors.lightTextTertiary),
-            filled: true,
-            fillColor: isDark ? Colors.white.withValues(alpha: 0.07) : Colors.black.withValues(alpha: 0.049),
-            border: OutlineInputBorder(
-              borderRadius: BorderRadius.circular(12.r),
-              borderSide: BorderSide.none,
+      builder: (_) => StatefulBuilder(
+        builder: (ctx, setDialogState) => AlertDialog(
+          backgroundColor: isDark
+              ? AppColors.darkSurface
+              : AppColors.lightSurface,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20.r),
+          ),
+          title: Text(
+            AppLocalizations.of(context)!.newCategory2,
+            style: AppType.bodyLarge(
+              isDark ? Colors.white : AppColors.lightTextPrimary,
             ),
           ),
-        ),
-        actions: [
-          TextButton(onPressed: () => Navigator.pop(context), child: Text(AppLocalizations.of(context)!.cancel)),
-          TextButton(
-            onPressed: () {
-              final name = ctrl.text.trim();
-              if (name.isEmpty) return;
-              // Case-insensitive dedup: don't create if a variant already exists.
-              final existing = _rules.keys.firstWhere(
-                (k) => k.toLowerCase() == name.toLowerCase(),
-                orElse: () => '',
-              );
-              if (existing.isNotEmpty) {
-                Navigator.pop(context);
-                return;
-              }
-              final canonicalName = titleCaseCategory(name);
-              Navigator.pop(context);
-              setState(() {
-                _rules[canonicalName] = [];
-                _userRules[canonicalName] = [];
-              });
-              _save();
-            },
-            child: Text(AppLocalizations.of(context)!.create, style: TextStyle(color: AppColors.secondary)),
+          content: TextField(
+            controller: ctrl,
+            autofocus: true,
+            style: TextStyle(
+              color: isDark ? Colors.white : AppColors.lightTextPrimary,
+            ),
+            decoration: InputDecoration(
+              hintText: "e.g. Healthcare",
+              hintStyle: TextStyle(
+                color: isDark ? Colors.white38 : AppColors.lightTextTertiary,
+              ),
+              filled: true,
+              fillColor: isDark
+                  ? Colors.white.withValues(alpha: 0.07)
+                  : Colors.black.withValues(alpha: 0.049),
+              border: OutlineInputBorder(
+                borderRadius: BorderRadius.circular(12.r),
+                borderSide: BorderSide.none,
+              ),
+              // The rejection is REPORTED here: the bare `return` below left
+              // the dialog open with NOTHING happening, so an empty name was
+              // indistinguishable from a dead Create button.
+              errorText: error,
+            ),
           ),
-        ],
+          actions: [
+            TextButton(
+              onPressed: () => Navigator.pop(context),
+              child: Text(AppLocalizations.of(context)!.cancel),
+            ),
+            TextButton(
+              onPressed: () {
+                final name = ctrl.text.trim();
+                if (name.isEmpty) {
+                  setDialogState(() => error = AppStrings.categoryNameRequired);
+                  return;
+                }
+                // Case-insensitive dedup: don't create if a variant already
+                // exists. The duplicate is a REJECTION, so it is reported
+                // instead of closing the dialog silently.
+                final existing = _rules.keys.firstWhere(
+                  (k) => k.toLowerCase() == name.toLowerCase(),
+                  orElse: () => '',
+                );
+                if (existing.isNotEmpty) {
+                  setDialogState(
+                    () => error = AppStrings.categoryAlreadyExists,
+                  );
+                  return;
+                }
+                final canonicalName = titleCaseCategory(name);
+                Navigator.pop(context);
+                setState(() {
+                  _rules[canonicalName] = [];
+                  _userRules[canonicalName] = [];
+                });
+                _save();
+              },
+              child: Text(
+                AppLocalizations.of(context)!.create,
+                style: TextStyle(color: AppColors.secondary),
+              ),
+            ),
+          ],
+        ),
       ),
     );
     try {
@@ -258,7 +326,10 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
                 children: [
                   if (_suggestions.isNotEmpty)
                     Padding(
-                      padding: EdgeInsets.symmetric(horizontal: 20.w, vertical: 8.h),
+                      padding: EdgeInsets.symmetric(
+                        horizontal: 20.w,
+                        vertical: 8.h,
+                      ),
                       child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
                         children: [
@@ -273,36 +344,65 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
                             final count = (s['count'] as int? ?? 0);
                             return Container(
                               margin: EdgeInsets.only(bottom: 8.h),
-                              padding: EdgeInsets.symmetric(horizontal: 14.w, vertical: 10.h),
+                              padding: EdgeInsets.symmetric(
+                                horizontal: 14.w,
+                                vertical: 10.h,
+                              ),
                               decoration: BoxDecoration(
-                                color: AppColors.secondary.withValues(alpha: 0.08),
+                                color: AppColors.secondary.withValues(
+                                  alpha: 0.08,
+                                ),
                                 borderRadius: BorderRadius.circular(12.r),
-                                border: Border.all(color: AppColors.secondary.withValues(alpha: 0.25)),
+                                border: Border.all(
+                                  color: AppColors.secondary.withValues(
+                                    alpha: 0.25,
+                                  ),
+                                ),
                               ),
                               child: Row(
                                 children: [
                                   Expanded(
                                     child: Column(
-                                      crossAxisAlignment: CrossAxisAlignment.start,
+                                      crossAxisAlignment:
+                                          CrossAxisAlignment.start,
                                       children: [
                                         Text(
                                           merchant.toUpperCase(),
-                                          style: AppType.labelMedium(isDark ? Colors.white : AppColors.lightTextPrimary),
+                                          style: AppType.labelMedium(
+                                            isDark
+                                                ? Colors.white
+                                                : AppColors.lightTextPrimary,
+                                          ),
                                         ),
                                         Text(
                                           "Categorized as $category ($count times)",
-                                          style: AppType.labelSmall(isDark ? Colors.white60 : AppColors.lightTextSecondary),
+                                          style: AppType.labelSmall(
+                                            isDark
+                                                ? Colors.white60
+                                                : AppColors.lightTextSecondary,
+                                          ),
                                         ),
                                       ],
                                     ),
                                   ),
                                   TextButton(
                                     onPressed: () => _acceptSuggestion(s),
-                                    child: Text(AppLocalizations.of(context)!.addRule, style: AppType.bodySmall(AppColors.secondary)),
+                                    child: Text(
+                                      AppLocalizations.of(context)!.addRule,
+                                      style: AppType.bodySmall(
+                                        AppColors.secondary,
+                                      ),
+                                    ),
                                   ),
                                   GestureDetector(
                                     onTap: () => _dismissSuggestion(merchant),
-                                    child: Icon(Icons.close, size: 16.sp, color: isDark ? Colors.white38 : AppColors.lightTextTertiary),
+                                    child: Icon(
+                                      Icons.close,
+                                      size: 16.sp,
+                                      color: isDark
+                                          ? Colors.white38
+                                          : AppColors.lightTextTertiary,
+                                    ),
                                   ),
                                 ],
                               ),
@@ -312,22 +412,36 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
                       ),
                     ),
                   Padding(
-                    padding: EdgeInsets.symmetric(horizontal: 20.w, vertical: 8.h),
+                    padding: EdgeInsets.symmetric(
+                      horizontal: 20.w,
+                      vertical: 8.h,
+                    ),
                     child: Container(
                       padding: EdgeInsets.all(12.w),
                       decoration: BoxDecoration(
                         color: AppColors.primary.withValues(alpha: 0.1),
                         borderRadius: BorderRadius.circular(12.r),
-                        border: Border.all(color: AppColors.primary.withValues(alpha: 0.2)),
+                        border: Border.all(
+                          color: AppColors.primary.withValues(alpha: 0.2),
+                        ),
                       ),
                       child: Row(
                         children: [
-                          Icon(Icons.info_outline, size: 16.sp, color: AppColors.primary),
+                          Icon(
+                            Icons.info_outline,
+                            size: 16.sp,
+                            color: AppColors.primary,
+                          ),
                           SizedBox(width: 8.w),
                           Expanded(
                             child: Text(
-                              AppLocalizations.of(context)!.smsTransactionsMatchingKeywordAuto,
-                              style: TextStyle(fontSize: 12.sp, color: theme.textTheme.bodyMedium?.color),
+                              AppLocalizations.of(
+                                context,
+                              )!.smsTransactionsMatchingKeywordAuto,
+                              style: TextStyle(
+                                fontSize: 12.sp,
+                                color: theme.textTheme.bodyMedium?.color,
+                              ),
                             ),
                           ),
                         ],
@@ -337,16 +451,26 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
                   Expanded(
                     child: Center(
                       child: ConstrainedBox(
-                        constraints: BoxConstraints(maxWidth: Responsive.contentMaxWidth(context)),
+                        constraints: BoxConstraints(
+                          maxWidth: Responsive.contentMaxWidth(context),
+                        ),
                         child: ListView.separated(
-                          padding: EdgeInsets.symmetric(horizontal: 20.w, vertical: 8.h),
-                      itemCount: _rules.length,
-                      separatorBuilder: (_, __) => SizedBox(height: 12.h),
-                      itemBuilder: (_, i) {
-                        final cat = _rules.keys.elementAt(i);
-                        final keywords = _rules[cat] ?? [];
-                        return _buildCategoryCard(cat, keywords, theme, isDark);
-                      },
+                          padding: EdgeInsets.symmetric(
+                            horizontal: 20.w,
+                            vertical: 8.h,
+                          ),
+                          itemCount: _rules.length,
+                          separatorBuilder: (_, __) => SizedBox(height: 12.h),
+                          itemBuilder: (_, i) {
+                            final cat = _rules.keys.elementAt(i);
+                            final keywords = _rules[cat] ?? [];
+                            return _buildCategoryCard(
+                              cat,
+                              keywords,
+                              theme,
+                              isDark,
+                            );
+                          },
                         ),
                       ),
                     ),
@@ -357,13 +481,24 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
     );
   }
 
-  Widget _buildCategoryCard(String category, List<String> keywords, ThemeData theme, bool isDark) {
+  Widget _buildCategoryCard(
+    String category,
+    List<String> keywords,
+    ThemeData theme,
+    bool isDark,
+  ) {
     return Container(
       padding: EdgeInsets.all(16.w),
       decoration: BoxDecoration(
-        color: isDark ? Colors.white.withValues(alpha: 0.05) : AppColors.lightSurfaceCard,
+        color: isDark
+            ? Colors.white.withValues(alpha: 0.05)
+            : AppColors.lightSurfaceCard,
         borderRadius: BorderRadius.circular(16.r),
-        border: Border.all(color: isDark ? Colors.white.withValues(alpha: 0.08) : AppColors.lightBorder.withValues(alpha: 0.08)),
+        border: Border.all(
+          color: isDark
+              ? Colors.white.withValues(alpha: 0.08)
+              : AppColors.lightBorder.withValues(alpha: 0.08),
+        ),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -372,13 +507,20 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
             children: [
               Text(
                 category,
-                style: TextStyle(fontSize: 15.sp, fontWeight: FontWeight.w700, color: theme.textTheme.bodyLarge?.color),
+                style: TextStyle(
+                  fontSize: 15.sp,
+                  fontWeight: FontWeight.w700,
+                  color: theme.textTheme.bodyLarge?.color,
+                ),
               ),
               const Spacer(),
               GestureDetector(
                 onTap: () => _addKeyword(category),
                 child: Container(
-                  padding: EdgeInsets.symmetric(horizontal: 10.w, vertical: 4.h),
+                  padding: EdgeInsets.symmetric(
+                    horizontal: 10.w,
+                    vertical: 4.h,
+                  ),
                   decoration: BoxDecoration(
                     color: AppColors.secondary.withValues(alpha: 0.12),
                     borderRadius: BorderRadius.circular(10.r),
@@ -387,7 +529,10 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
                     children: [
                       Icon(Icons.add, size: 14.sp, color: AppColors.secondary),
                       SizedBox(width: 4.w),
-                      Text(AppStrings.add, style: AppType.labelMedium(AppColors.secondary)),
+                      Text(
+                        AppStrings.add,
+                        style: AppType.labelMedium(AppColors.secondary),
+                      ),
                     ],
                   ),
                 ),
@@ -404,17 +549,42 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
                 return GestureDetector(
                   onLongPress: () => _removeKeyword(category, kw),
                   child: Chip(
-                    label: Text(kw, style: AppType.bodySmall(isDefault ? (isDark ? Colors.white70 : AppColors.lightTextSecondary) : (isDark ? Colors.white : AppColors.lightTextPrimary))),
+                    label: Text(
+                      kw,
+                      style: AppType.bodySmall(
+                        isDefault
+                            ? (isDark
+                                  ? Colors.white70
+                                  : AppColors.lightTextSecondary)
+                            : (isDark
+                                  ? Colors.white
+                                  : AppColors.lightTextPrimary),
+                      ),
+                    ),
                     backgroundColor: isDefault
-                        ? (isDark ? Colors.white.withValues(alpha: 0.1) : AppColors.lightActionSurface)
+                        ? (isDark
+                              ? Colors.white.withValues(alpha: 0.1)
+                              : AppColors.lightActionSurface)
                         : AppColors.primary.withValues(alpha: 0.3),
                     side: BorderSide(
-                      color: isDefault ? (isDark ? Colors.white.withValues(alpha: 0.15) : AppColors.lightBorder.withValues(alpha: 0.15)) : AppColors.primary.withValues(alpha: 0.5),
+                      color: isDefault
+                          ? (isDark
+                                ? Colors.white.withValues(alpha: 0.15)
+                                : AppColors.lightBorder.withValues(alpha: 0.15))
+                          : AppColors.primary.withValues(alpha: 0.5),
                     ),
                     deleteIcon: isDefault
                         ? null
-                        : Icon(Icons.close, size: 14.sp, color: isDark ? Colors.white70 : AppColors.lightTextSecondary),
-                    onDeleted: isDefault ? null : () => _removeKeyword(category, kw),
+                        : Icon(
+                            Icons.close,
+                            size: 14.sp,
+                            color: isDark
+                                ? Colors.white70
+                                : AppColors.lightTextSecondary,
+                          ),
+                    onDeleted: isDefault
+                        ? null
+                        : () => _removeKeyword(category, kw),
                     visualDensity: VisualDensity.compact,
                     padding: EdgeInsets.symmetric(horizontal: 4.w),
                   ),
@@ -425,7 +595,10 @@ class _AutoTagRulesScreenState extends State<AutoTagRulesScreen> {
             SizedBox(height: 8.h),
             Text(
               AppLocalizations.of(context)!.keywordsYetTapAdd,
-              style: TextStyle(fontSize: 12.sp, color: theme.textTheme.bodyMedium?.color),
+              style: TextStyle(
+                fontSize: 12.sp,
+                color: theme.textTheme.bodyMedium?.color,
+              ),
             ),
           ],
         ],

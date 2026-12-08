@@ -1817,6 +1817,12 @@ abstract class AppLocalizations {
   /// **'Enter the card name'**
   String get creditCardErrorName;
 
+  /// No description provided for @creditCardErrorSaveFailed.
+  ///
+  /// In en, this message translates to:
+  /// **'Could not save. Check your connection and try again.'**
+  String get creditCardErrorSaveFailed;
+
   /// No description provided for @creditCardSpentBalance.
   ///
   /// In en, this message translates to:

@@ -512,8 +512,15 @@ bool _isReachable(WidgetTester tester, Finder finder, double margin) {
   );
 }
 
-/// Bounded scroll: drags the on-screen (active) scrollable until [finder] is
-/// actually on-screen. Returns true once [finder] is visible on screen.
+/// Bounded scroll: scrolls the on-screen (active) scrollable until [finder]
+/// is actually on-screen AND reachable. Returns true once a tap at
+/// [finder]'s centre would reach it.
+///
+/// "Reachable" is the whole contract: the target has to be inside the view
+/// (not 1300 px down a settings list), clear of the floating nav pill, and
+/// not covered by anything drawn over it. A target that fails any of those
+/// checks is a target the tap will MISS — and a missed tap is silent: the
+/// test waits forever for a marker that can never appear.
 ///
 /// The drag FOLLOWS the target: a target BELOW the fold is reached by
 /// scrolling down the page (drag the content up), a target ABOVE the fold by
@@ -523,11 +530,18 @@ bool _isReachable(WidgetTester tester, Finder finder, double margin) {
 /// form down (the Add-Transaction test taps the Category chip first, and the
 /// Amount row sits above it).
 ///
-/// `tester.ensureVisible` is used as a fallback rather than as the primary
-/// mechanism: it aligns the target to the LEADING edge of its scrollable,
-/// which on a short screen puts it under the app bar — outside the safe band
-/// this helper checks — so it could report "not visible" for a target that
-/// was technically on screen.
+/// `tester.ensureVisible` is used FIRST, not as a fallback: it drives the
+/// NEAREST `Scrollable`, so inside a bottom sheet it scrolls the SHEET's own
+/// scroll view (not the page behind it) and it never sends a drag gesture.
+/// A drag is not equivalent — a DOWNWARD drag inside a modal route DISMISSES
+/// the sheet, which loses the entry the test was filling in.
+///
+/// The manual drag is only a fallback (for a lazy sliver whose widget is not
+/// built yet, where `ensureVisible` cannot help). Inside a bottom sheet the
+/// fallback only ever scrolls DOWN (drag the content up), because dragging
+/// the content down would dismiss the sheet, and it starts the gesture
+/// INSIDE the sheet rather than at the screen centre, which may be over the
+/// modal barrier.
 Future<bool> scrollUntilVisible(
   WidgetTester tester,
   Finder finder, {
@@ -548,42 +562,110 @@ Future<bool> scrollUntilVisible(
     }
   }
 
-  Offset dragStart() {
+  Offset dragStart({required bool inSheet}) {
+    if (inSheet) {
+      // The screen centre can be over the modal BARRIER, where a drag does
+      // nothing (or dismisses the sheet). The sheet's own centre is always
+      // inside its scrollable.
+      try {
+        final sheet = find.byType(BottomSheet).first;
+        final rect = tester.getRect(sheet);
+        if (rect.height > 0) {
+          return Offset(rect.center.dx, rect.top + rect.height / 2);
+        }
+      } catch (_) {}
+    }
     final size = tester.view.physicalSize / tester.view.devicePixelRatio;
     return Offset(size.width / 2, size.height / 2);
   }
 
-  for (var i = 0; i < maxDrags; i++) {
-    await pumpReal(tester);
-    if (onScreen()) return true;
-    final rect = targetRect();
-    if (rect == null) {
-      // The target is not built yet (a lazy sliver). Scroll DOWN the page to
-      // build it — that is the only direction that can reveal more content.
-      try {
-        await tester.dragFrom(dragStart(), const Offset(0, -250));
-      } catch (_) {}
-      await pumpReal(tester);
-      continue;
+  /// The drag that moves the target one step towards a reachable position.
+  ///
+  /// A drag of the FINGER up scrolls the content up, so the target moves UP
+  /// on the screen (and a target below the fold comes into view). A drag of
+  /// the finger down moves the target DOWN.
+  Offset? directionTo(Rect rect) {
+    final size = tester.view.physicalSize / tester.view.devicePixelRatio;
+    // Below the fold -> bring it up.
+    if (rect.center.dy > size.height - margin) {
+      return const Offset(0, -250);
     }
-    // Above the safe band -> scroll UP the page (drag the content DOWN).
-    // Below it (or anywhere else) -> scroll DOWN the page (drag the content
-    // UP), which is also the only direction that reveals more content.
-    final above = rect.center.dy < margin;
-    final offset = above ? const Offset(0, 250) : const Offset(0, -250);
-    try {
-      await tester.dragFrom(dragStart(), offset);
-    } catch (_) {}
-    await pumpReal(tester);
+    // Above the safe band -> bring it down.
+    if (rect.center.dy < margin) {
+      return const Offset(0, 250);
+    }
+    // On screen, but something COVERS it. Scroll away from the cover: a
+    // cover at the TOP of the screen (the app bar of a screen with
+    // `extendBodyBehindAppBar: true`) needs the target to move DOWN, a
+    // cover at the BOTTOM (the floating nav pill) needs it to move UP.
+    final cover = coverOf(tester, finder);
+    if (cover is RenderBox) {
+      final coverRect = cover.localToGlobal(Offset.zero) & cover.size;
+      if (coverRect.top <= margin) return const Offset(0, 250);
+      return const Offset(0, -250);
+    }
+    // Nothing detected — keep the historical direction (scroll up).
+    return const Offset(0, -250);
   }
 
-  // Last resort: let Flutter's own scroll machinery try, then re-check.
-  if (finder.evaluate().isNotEmpty) {
+  // 1) Flutter's own scroll machinery. It is direction-agnostic and it never
+  //    sends a drag gesture, so it is safe inside a modal route.
+  for (var i = 0; i < 3; i++) {
+    await pumpReal(tester);
+    if (onScreen()) return true;
+    if (finder.evaluate().isEmpty) break;
     try {
       await tester.ensureVisible(finder.first);
     } catch (_) {}
     await pumpReal(tester);
   }
+  if (onScreen()) return true;
+
+  // 2) Manual drags as a fallback.
+  for (var i = 0; i < maxDrags; i++) {
+    await pumpReal(tester);
+    if (onScreen()) return true;
+    final inSheet = isInBottomSheet(tester, finder);
+    final rect = targetRect();
+    if (rect == null) {
+      // The target is not built yet (a lazy sliver). Scroll DOWN the page to
+      // build it — that is the only direction that can reveal more content.
+      try {
+        await tester.dragFrom(
+          dragStart(inSheet: inSheet),
+          const Offset(0, -250),
+        );
+      } catch (_) {}
+      await pumpReal(tester);
+      continue;
+    }
+    final direction = directionTo(rect);
+    if (direction == null) {
+      try {
+        await tester.ensureVisible(finder.first);
+      } catch (_) {}
+      await pumpReal(tester);
+      continue;
+    }
+    // A drag of the finger DOWN inside a bottom sheet DISMISSES it, which
+    // loses the entry the test was filling in. `ensureVisible` (step 1)
+    // already tried to scroll up, so a target that still needs to move down
+    // inside a sheet is not reachable by dragging — the helper reports it
+    // instead of destroying the sheet.
+    if (inSheet && direction.dy > 0) {
+      try {
+        await tester.ensureVisible(finder.first);
+      } catch (_) {}
+      await pumpReal(tester);
+      if (onScreen()) return true;
+      continue;
+    }
+    try {
+      await tester.dragFrom(dragStart(inSheet: inSheet), direction);
+    } catch (_) {}
+    await pumpReal(tester);
+  }
+
   return onScreen();
 }
 
@@ -693,9 +775,7 @@ Future<void> longPressItem(
   await pumpReal(tester);
   await scrollUntilVisible(tester, finder, maxDrags: 3);
   await pumpReal(tester);
-  final gesture = await tester.startGesture(
-    tester.getCenter(finder.first),
-  );
+  final gesture = await tester.startGesture(tester.getCenter(finder.first));
   // Hold in ~150ms slices, pumping a frame after each so the recognizer's timer
   // and the gesture arena advance on real elapsed time.
   final slices = (holdMs / 150).ceil();
@@ -731,7 +811,9 @@ Future<bool> loginIfNeeded(
   TestAccount account = TestAccount.free,
 }) async {
   final email = account == TestAccount.pro ? kProTestEmail : kTestEmail;
-  final password = account == TestAccount.pro ? kProTestPassword : kTestPassword;
+  final password = account == TestAccount.pro
+      ? kProTestPassword
+      : kTestPassword;
   if (find.text(AppStrings.totalBalance).evaluate().isNotEmpty) return true;
 
   // The login screen can lag the splash walkthrough on slow boots — poll for
@@ -960,8 +1042,10 @@ Future<void> _clearSubcollection(String email, String path) async {
 ///
 /// Set `--dart-define=E2E_ALLOW_WIPE=true` (CI does, against its disposable
 /// accounts) to enable the historical wipe-and-reset behaviour.
-const bool kAllowAccountWipe =
-    bool.fromEnvironment('E2E_ALLOW_WIPE', defaultValue: false);
+const bool kAllowAccountWipe = bool.fromEnvironment(
+  'E2E_ALLOW_WIPE',
+  defaultValue: false,
+);
 
 /// Wipes all test data for [email]: transactions (the free 150-txn/month cap
 /// makes accumulated data a hard blocker) plus the wealth + feature
@@ -1093,12 +1177,7 @@ Future<void> seedCategory({
       .doc(email)
       .collection('categories')
       .doc(name)
-      .set({
-    'name': name,
-    'icon': icon,
-    'iconCode': iconCode,
-    'color': color,
-  });
+      .set({'name': name, 'icon': icon, 'iconCode': iconCode, 'color': color});
 }
 
 /// Cleans the account whose session persisted on the device from the previous
@@ -1190,7 +1269,9 @@ Future<void> createTransaction(
   required String amount,
   String category = 'Food',
 }) async {
-  final submitFinder = find.text(receive ? AppStrings.receiveCta : AppStrings.sendCta);
+  final submitFinder = find.text(
+    receive ? AppStrings.receiveCta : AppStrings.sendCta,
+  );
 
   // Tap the Send/Receive quick action on the home balance card.
   final toggle = find.text(receive ? AppStrings.receive : AppStrings.send).last;
@@ -1209,7 +1290,9 @@ Future<void> createTransaction(
     if (submitFinder.evaluate().isNotEmpty) break;
   }
   if (submitFinder.evaluate().isEmpty) {
-    fail('Payment screen did not open for ${receive ? AppStrings.receive : AppStrings.send}');
+    fail(
+      'Payment screen did not open for ${receive ? AppStrings.receive : AppStrings.send}',
+    );
   }
 
   await ensureCategoryExists(tester, category);
@@ -1222,7 +1305,11 @@ Future<void> createTransaction(
   await pumpAndSettleSafe(tester);
 
   // Amount field (hint '0.00') then Sender/Recipient field (hint 'Enter name').
-  await enterTextInField(tester, find.widgetWithText(TextField, '0.00'), amount);
+  await enterTextInField(
+    tester,
+    find.widgetWithText(TextField, '0.00'),
+    amount,
+  );
   await pumpAndSettleSafe(tester);
   await enterTextInField(
     tester,
@@ -1302,9 +1389,8 @@ Future<void> waitForTransactionVisible(
     while (waited < budget) {
       await pumpReal(tester);
       waited++;
-      final arrived = controller?.transactions.any(
-            (tx) => tx.recipientName == name,
-          ) ??
+      final arrived =
+          controller?.transactions.any((tx) => tx.recipientName == name) ??
           false;
       if (arrived) return;
     }
@@ -1437,10 +1523,7 @@ Future<void> enableFeatureForTest(
   // until the flag actually reads `enabled`.
   for (var i = 0; i < 10; i++) {
     if (service.isEnabled(flagKey)) break;
-    service.applyRaw({
-      ...service.rawStatuses,
-      flagKey: FeatureStatus.enabled,
-    });
+    service.applyRaw({...service.rawStatuses, flagKey: FeatureStatus.enabled});
     await pumpReal(tester);
   }
   if (!service.isEnabled(flagKey)) {
@@ -1726,6 +1809,41 @@ Future<void> deleteCurrentEntry(WidgetTester tester) async {
   await pumpReal(tester, const Duration(seconds: 3));
 }
 
+/// Waits until the soft keyboard is fully hidden.
+///
+/// The keyboard covers the lower half of the screen. A tap on a control that
+/// sits under it does not reach the control — and in a bottom sheet the tap
+/// can land on the sheet's BARRIER and DISMISS the sheet, losing the entry
+/// the test (or the user) was filling in.
+///
+/// `FocusManager.instance.primaryFocus?.unfocus()` only ASKS the field to
+/// give up the focus; the IME takes a moment to close, and the sheet is
+/// re-laid out while it does. This waits for the inset to reach zero.
+Future<void> waitForKeyboardHidden(
+  WidgetTester tester, {
+  int seconds = 10,
+}) async {
+  for (var i = 0; i < seconds; i++) {
+    await pumpReal(tester, const Duration(milliseconds: 200));
+    double inset = 0;
+    try {
+      final app = find.byType(MaterialApp).first;
+      inset = MediaQuery.viewInsetsOf(tester.element(app)).bottom;
+    } catch (_) {
+      // The MediaQuery cannot be resolved — treat it as "no keyboard".
+      return;
+    }
+    if (inset <= 0) return;
+  }
+}
+
+/// Dismisses the keyboard and waits for it to actually close.
+Future<void> dismissKeyboard(WidgetTester tester) async {
+  FocusManager.instance.primaryFocus?.unfocus();
+  await pumpReal(tester);
+  await waitForKeyboardHidden(tester);
+}
+
 /// Fills a labeled text field inside the currently-open add/edit bottom sheet.
 Future<void> fillAssetField(
   WidgetTester tester,
@@ -1749,8 +1867,11 @@ Future<void> createAssetEntry(
   for (final e in fieldValues.entries) {
     await fillAssetField(tester, e.key, e.value);
   }
-  FocusManager.instance.primaryFocus?.unfocus();
-  await pumpReal(tester);
+  // The keyboard covers the lower half of the screen. A tap on Save under
+  // the keyboard does not reach the button — and in a bottom sheet it can
+  // land on the sheet's BARRIER, which dismisses the sheet and LOSES the
+  // entry. Close the keyboard and WAIT for it to be gone first.
+  await dismissKeyboard(tester);
   await tapWhenVisible(tester, find.text(AppStrings.save));
   await pumpAndSettleSafe(tester);
   await pumpReal(tester, const Duration(seconds: 3));

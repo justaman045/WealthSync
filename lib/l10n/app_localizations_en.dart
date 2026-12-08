@@ -1080,6 +1080,10 @@ class AppLocalizationsEn extends AppLocalizations {
   String get creditCardErrorName => 'Enter the card name';
 
   @override
+  String get creditCardErrorSaveFailed =>
+      'Could not save. Check your connection and try again.';
+
+  @override
   String get creditCardSpentBalance => 'Spent';
 
   @override

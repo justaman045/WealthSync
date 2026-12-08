@@ -509,6 +509,7 @@
   "creditCardErrorBalance": "Enter a valid outstanding balance",
   "creditCardErrorLimit": "Enter a credit limit greater than zero",
   "creditCardErrorName": "Enter the card name",
+  "creditCardErrorSaveFailed": "Could not save. Check your connection and try again.",
   "creditCardSpentBalance": "Spent",
   "creditCards": "Credit Cards",
   "creditCardsAdded": "No credit cards added",

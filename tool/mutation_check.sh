@@ -335,10 +335,16 @@ mutate "the Analytics screen keeps a stale filtered cache" \
 #
 # The exemption for the overlay's OWN children is just as important: the nav
 # tab icons live inside the pill, and `tapNavTab` taps exactly those.
+#
+# The overlay exclusion is GEOMETRIC: the pill's background only absorbs a
+# tap over its rounded rectangle, so the hit test cannot see the corner
+# arcs or the margin strip around it. Without the geometric check a target
+# in one of those transparent regions would be reported as "tappable" while
+# the user sees the pill sitting on top of it.
 mutate "a target under the floating nav bar is treated as reachable" \
   "integration_test/reachability.dart" \
-  "      if (coverTop != null && rect.center.dy > coverTop) return false;" \
-  "      // mutated: the overlay no longer excludes its covered band" \
+  "    return tester.getRect(finder.first).center.dy > coverTop;" \
+  "    return false;" \
   "test/e2e_reachability_test.dart"
 
 mutate "the floating nav bar covers its own tab icons" \
@@ -352,6 +358,280 @@ mutate "the floating nav bar covers a bottom sheet's fields" \
   "    if (ModalRoute.of(targetEl) != ModalRoute.of(overlayEl)) return null;" \
   "    // mutated: the modal-route exemption is gone" \
   "test/e2e_reachability_test.dart"
+
+# The overlay check REPLACED the plain bottom bound, and on a screen with no
+# nav bar (every PUSHED screen) that left the bottom bound gone entirely: a
+# target 1300 px down the settings list was called "reachable", the scroll
+# helper returned without scrolling, and the tap landed on nothing. The
+# misc-settings E2E failed on CI with exactly that symptom.
+mutate "a target below the view is treated as reachable" \
+  "integration_test/reachability.dart" \
+  "    if (rect.center.dy > size.height) return false;" \
+  "    // mutated: the view bound is gone" \
+  "test/e2e_reachability_test.dart"
+
+# The geometric band says "on screen"; the hit test says "a tap would reach
+# it". A target that is painted over is on screen but NOT tappable.
+mutate "a covered target is treated as reachable" \
+  "integration_test/reachability.dart" \
+  "  if (!isHitTestable(tester, finder)) return false;" \
+  "  // mutated: the hit test no longer excludes a covered target" \
+  "test/e2e_reachability_test.dart"
+
+mutate "the hit test always says the tap arrives" \
+  "integration_test/reachability.dart" \
+  "    return result.path.any(
+      (entry) => isRenderObjectAncestorOfTarget(box, entry.target),
+    );" \
+  "    return true;" \
+  "test/e2e_reachability_test.dart"
+
+# A bottom sheet is dismissed by a DOWNWARD drag. The scroll helper must not
+# drag a sheet down — that loses whatever was typed into it.
+mutate "a bottom sheet is treated as a normal screen" \
+  "integration_test/reachability.dart" \
+  "    return find
+        .byType(BottomSheet)
+        .evaluate()
+        .any((sheet) => isWithinElement(element, sheet));" \
+  "    return false;" \
+  "test/e2e_reachability_test.dart"
+
+# ── The typed wealth-asset sheets ──────────────────────────────────────────
+# The property / vehicle / policy sheets validated inside the HOST's `onSave`
+# with a bare `return`: the host returned normally, the sheet popped as if the
+# entry had been created, and NOTHING was written. The user watched their
+# asset vanish with no message at all.
+mutate "a property without a name is accepted" \
+  "lib/Screens/real_estate_detail_screen.dart" \
+  "            _FieldDef(
+              \"Property name / description\",
+              TextInputType.text,
+              required: true,
+            )," \
+  "            _FieldDef(
+              \"Property name / description\",
+              TextInputType.text,
+              required: false,
+            )," \
+  "test/asset_sheet_validation_test.dart"
+
+mutate "a property with a zero market value is accepted" \
+  "lib/Screens/real_estate_detail_screen.dart" \
+  "            _FieldDef(
+              \"Current market value\",
+              TextInputType.number,
+              required: true,
+              isAmount: true,
+            )," \
+  "            _FieldDef(
+              \"Current market value\",
+              TextInputType.number,
+              required: false,
+              isAmount: false,
+            )," \
+  "test/asset_sheet_validation_test.dart"
+
+mutate "the property sheet closes on a rejected entry" \
+  "lib/Screens/real_estate_detail_screen.dart" \
+  "    if (rejection != null) {
+      setState(() => _error = _errorMessage(rejection));
+      return;
+    }" \
+  "    if (rejection != null) {
+      setState(() => _error = _errorMessage(rejection));
+    }" \
+  "test/asset_sheet_validation_test.dart"
+
+mutate "a vehicle without a make is accepted" \
+  "lib/Screens/vehicle_detail_screen.dart" \
+  "            _FieldDef(
+              \"Make (e.g. Maruti, Honda)\",
+              TextInputType.text,
+              required: true,
+            )," \
+  "            _FieldDef(
+              \"Make (e.g. Maruti, Honda)\",
+              TextInputType.text,
+              required: false,
+            )," \
+  "test/asset_sheet_validation_test.dart"
+
+mutate "a policy without a name is accepted" \
+  "lib/Screens/insurance_policy_screen.dart" \
+  "            _FieldDef(
+              \"Policy name / insurer\",
+              TextInputType.text,
+              required: true,
+            )," \
+  "            _FieldDef(
+              \"Policy name / insurer\",
+              TextInputType.text,
+              required: false,
+            )," \
+  "test/asset_sheet_validation_test.dart"
+
+mutate "a policy with a zero sum assured is accepted" \
+  "lib/Screens/insurance_policy_screen.dart" \
+  "            _FieldDef(
+              \"Sum assured / corpus\",
+              TextInputType.number,
+              required: true,
+              isAmount: true,
+            )," \
+  "            _FieldDef(
+              \"Sum assured / corpus\",
+              TextInputType.number,
+              required: false,
+              isAmount: false,
+            )," \
+  "test/asset_sheet_validation_test.dart"
+
+mutate "the host rejects a property entry silently again" \
+  "lib/Screens/real_estate_detail_screen.dart" \
+  "            if (mounted) setState(() => _saving = true);
+            try {
+              final docData = {" \
+  "            if (name.isEmpty || currentValue <= 0) return;
+            if (mounted) setState(() => _saving = true);
+            try {
+              final docData = {" \
+  "test/asset_sheet_validation_test.dart"
+
+# ── The sheet body must stay reachable ──────────────────────────────────────
+# A bottom sheet is sized by its CONTENT. When the content is taller than the
+# space left above the keyboard, the Save button is laid out OUTSIDE the
+# sheet's box, is not hit-testable, and the tap lands on the modal BARRIER —
+# which dismisses the sheet. The entry is never written.
+mutate "the sheet body is no longer constrained to the available space" \
+  "lib/Utils/responsive.dart" \
+  "    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: available),
+      child: SingleChildScrollView(child: child),
+    );" \
+  "    return child;" \
+  "test/asset_sheet_scrollability_test.dart"
+
+mutate "the sheet body is no longer scrollable" \
+  "lib/Utils/responsive.dart" \
+  "    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: available),
+      child: SingleChildScrollView(child: child),
+    );" \
+  "    return ConstrainedBox(
+      constraints: BoxConstraints(maxHeight: available),
+      child: child,
+    );" \
+  "test/asset_sheet_scrollability_test.dart"
+
+mutate "a wealth-asset sheet stops using the constrained body" \
+  "lib/Screens/asset_detail_screen.dart" \
+  "        child: Responsive.scrollableSheetBody(" \
+  "        child: SingleChildScrollView(
+            child: Column(" \
+  "test/asset_sheet_scrollability_test.dart"
+
+mutate "the property sheet stops using the constrained body" \
+  "lib/Screens/real_estate_detail_screen.dart" \
+  "        child: Responsive.scrollableSheetBody(" \
+  "        child: SingleChildScrollView(
+            child: Column(" \
+  "test/asset_sheet_scrollability_test.dart"
+
+mutate "the vehicle sheet stops using the constrained body" \
+  "lib/Screens/vehicle_detail_screen.dart" \
+  "        child: Responsive.scrollableSheetBody(" \
+  "        child: SingleChildScrollView(
+            child: Column(" \
+  "test/asset_sheet_scrollability_test.dart"
+
+mutate "the policy sheet stops using the constrained body" \
+  "lib/Screens/insurance_policy_screen.dart" \
+  "        child: Responsive.scrollableSheetBody(" \
+  "        child: SingleChildScrollView(
+            child: Column(" \
+  "test/asset_sheet_scrollability_test.dart"
+
+mutate "the credit-card sheet stops using the constrained body" \
+  "lib/Screens/credit_card_detail_screen.dart" \
+  "        child: Responsive.scrollableSheetBody(" \
+  "        child: SingleChildScrollView(
+            child: Column(" \
+  "test/asset_sheet_scrollability_test.dart"
+
+# ── A failed write must be REPORTED ─────────────────────────────────────────
+# The sheet used to leave the spinner running (or close as if the entry had
+# been created), so a failed save was indistinguishable from a dead button.
+mutate "a failed asset write is swallowed" \
+  "lib/Screens/asset_detail_screen.dart" \
+  "    } catch (e) {
+      // A FAILED write must be REPORTED: the sheet stays open with the
+      // reason instead of leaving a spinner running forever (which looks
+      // exactly like a dead Save button).
+      if (mounted) setState(() => _error = AppStrings.assetEntrySaveFailed);
+      return;
+    } finally {" \
+  "    } finally {" \
+  "test/asset_sheet_validation_test.dart"
+
+mutate "the generic asset host drops the write silently again" \
+  "lib/Screens/asset_detail_screen.dart" \
+  "            if (mounted) setState(() => _saving = true);
+            try {
+              if (id != null) {" \
+  "            if (!mounted) return;
+            setState(() => _saving = true);
+            try {
+              if (id != null) {" \
+  "test/asset_sheet_validation_test.dart"
+
+# ── The remaining silent-rejection forms ────────────────────────────────────
+mutate "the category dialog swallows an empty name again" \
+  "lib/Screens/category_management.dart" \
+  "                if (_nameController.text.trim().isEmpty) {
+                  setState(() => _error = AppStrings.categoryNameRequired);
+                  return;
+                }" \
+  "                if (_nameController.text.trim().isEmpty) return;" \
+  "test/form_rejection_reporting_test.dart"
+
+mutate "the auto-tag keyword dialog swallows an empty keyword again" \
+  "lib/Screens/auto_tag_rules_screen.dart" \
+  "                if (kw.isEmpty) {
+                  setDialogState(() => error = AppStrings.keywordRequired);
+                  return;
+                }" \
+  "                if (kw.isEmpty) return;" \
+  "test/form_rejection_reporting_test.dart"
+
+mutate "the auto-tag category dialog swallows an empty name again" \
+  "lib/Screens/auto_tag_rules_screen.dart" \
+  "                if (name.isEmpty) {
+                  setDialogState(() => error = AppStrings.categoryNameRequired);
+                  return;
+                }" \
+  "                if (name.isEmpty) return;" \
+  "test/form_rejection_reporting_test.dart"
+
+mutate "the transaction editor swallows an empty category name again" \
+  "lib/Screens/edit_transaction.dart" \
+  "                          if (text.isEmpty) {
+                            setDialogState(
+                              () => error = AppStrings.categoryNameRequired,
+                            );
+                            return;
+                          }" \
+  "                          if (text.isEmpty) return;" \
+  "test/form_rejection_reporting_test.dart"
+
+mutate "the custom-challenge sheet swallows an empty name again" \
+  "lib/Screens/savings_challenges_screen.dart" \
+  "    if (_nameCtrl.text.trim().isEmpty) {
+      setState(() => _error = AppStrings.challengeNameRequired);
+      return;
+    }" \
+  "    if (_nameCtrl.text.trim().isEmpty) return;" \
+  "test/form_rejection_reporting_test.dart"
 
 echo
 echo "mutation checks: $PASS proved, $FAIL vacuous"

@@ -19,6 +19,14 @@ void main() {
       category: 'Salary',
     );
 
+    // The write is NOT visible the moment the payment sheet closes — the
+    // Firestore snapshot still has to land (on the CI link a write can take
+    // a minute). The Categories History screen reads the controller's
+    // transaction list, so without this wait it renders "No Categories" and
+    // the assertion below fails for a reason that has nothing to do with the
+    // feature under test.
+    await waitForTransactionsVisible(tester, ['Freelance Client']);
+
     // 7a. Open Categories History via the home section -> "View All".
     // Asserted through AppStrings so the section's copy can change without
     // silently breaking this test (AGENTS.md rule: never re-type the literal).

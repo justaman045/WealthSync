@@ -35,8 +35,12 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
         category: category,
         onSave: (model) async {
           if (category == null) {
-            if (!Get.isRegistered<SubscriptionController>()) Get.put(SubscriptionController());
-            if (!Get.isRegistered<TransactionController>()) Get.put(TransactionController());
+            if (!Get.isRegistered<SubscriptionController>()) {
+              Get.put(SubscriptionController());
+            }
+            if (!Get.isRegistered<TransactionController>()) {
+              Get.put(TransactionController());
+            }
             final subCtrl = Get.find<SubscriptionController>();
             final txCtrl = Get.find<TransactionController>();
 
@@ -44,8 +48,12 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
               Navigator.pop(context); // Close dialog
               showModalBottomSheet(
                 context: context,
-                constraints: BoxConstraints(maxWidth: Responsive.sheetMaxWidth(context)),
-                backgroundColor: _cachedTheme.brightness == Brightness.dark ? AppColors.darkBackground : AppColors.lightBackground,
+                constraints: BoxConstraints(
+                  maxWidth: Responsive.sheetMaxWidth(context),
+                ),
+                backgroundColor: _cachedTheme.brightness == Brightness.dark
+                    ? AppColors.darkBackground
+                    : AppColors.lightBackground,
                 shape: RoundedRectangleBorder(
                   borderRadius: BorderRadius.vertical(
                     top: Radius.circular(24.r),
@@ -117,13 +125,17 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
         builder: (ctx, setDialogState) {
           final currentSelected = selectedName.value;
           return AlertDialog(
-            backgroundColor: Theme.of(ctx).brightness == Brightness.dark ? AppColors.darkSurface : AppColors.lightSurface,
+            backgroundColor: Theme.of(ctx).brightness == Brightness.dark
+                ? AppColors.darkSurface
+                : AppColors.lightSurface,
             shape: RoundedRectangleBorder(
               borderRadius: BorderRadius.circular(20.r),
             ),
             title: Text(
               AppLocalizations.of(context)!.categoryUse,
-              style: AppType.titleMedium(isDark ? Colors.white : AppColors.lightTextPrimary),
+              style: AppType.titleMedium(
+                isDark ? Colors.white : AppColors.lightTextPrimary,
+              ),
             ),
             content: Column(
               mainAxisSize: MainAxisSize.min,
@@ -131,36 +143,58 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
               children: [
                 Text(
                   "'${category.name}' is used by $usageCount transaction${usageCount == 1 ? '' : 's'}.",
-                  style: TextStyle(color: isDark ? Colors.white70 : AppColors.lightTextSecondary),
+                  style: TextStyle(
+                    color: isDark
+                        ? Colors.white70
+                        : AppColors.lightTextSecondary,
+                  ),
                 ),
                 SizedBox(height: 16.h),
                 Text(
                   AppLocalizations.of(context)!.migrate,
-                  style: AppType.bodyMedium(isDark ? Colors.white : AppColors.lightTextPrimary),
+                  style: AppType.bodyMedium(
+                    isDark ? Colors.white : AppColors.lightTextPrimary,
+                  ),
                 ),
                 SizedBox(height: 8.h),
                 Container(
                   padding: EdgeInsets.symmetric(horizontal: 12.w),
                   decoration: BoxDecoration(
-                    color: isDark ? Colors.white.withValues(alpha: 0.05) : AppColors.lightSurfaceCard,
+                    color: isDark
+                        ? Colors.white.withValues(alpha: 0.05)
+                        : AppColors.lightSurfaceCard,
                     borderRadius: BorderRadius.circular(12.r),
-                    border: Border.all(color: isDark ? Colors.white24 : AppColors.lightBorder),
+                    border: Border.all(
+                      color: isDark ? Colors.white24 : AppColors.lightBorder,
+                    ),
                   ),
                   child: DropdownButtonHideUnderline(
                     child: DropdownButton<String>(
                       value: currentSelected.isEmpty ? null : currentSelected,
-                      hint: Text(AppLocalizations.of(context)!.selectCategory2,
-                          style: TextStyle(color: isDark ? Colors.white54 : AppColors.lightTextSecondary)),
+                      hint: Text(
+                        AppLocalizations.of(context)!.selectCategory2,
+                        style: TextStyle(
+                          color: isDark
+                              ? Colors.white54
+                              : AppColors.lightTextSecondary,
+                        ),
+                      ),
                       dropdownColor: Theme.of(ctx).brightness == Brightness.dark
                           ? AppColors.darkSurfaceCard
                           : AppColors.lightSurface,
-                      style: TextStyle(color: isDark ? Colors.white : AppColors.lightTextPrimary),
+                      style: TextStyle(
+                        color: isDark
+                            ? Colors.white
+                            : AppColors.lightTextPrimary,
+                      ),
                       isExpanded: true,
                       items: otherCategories
-                          .map((name) => DropdownMenuItem(
-                                value: name,
-                                child: Text(name),
-                              ))
+                          .map(
+                            (name) => DropdownMenuItem(
+                              value: name,
+                              child: Text(name),
+                            ),
+                          )
                           .toList(),
                       onChanged: (val) {
                         if (val != null) {
@@ -182,23 +216,29 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
                   await _categoryService.deleteCategory(category.id);
                   if (ctx.mounted) Navigator.pop(ctx);
                 },
-                child: Text(AppLocalizations.of(context)!.deleteAnyway,
-                    style: TextStyle(color: AppColors.error)),
+                child: Text(
+                  AppLocalizations.of(context)!.deleteAnyway,
+                  style: TextStyle(color: AppColors.error),
+                ),
               ),
               ElevatedButton(
                 onPressed: currentSelected.isEmpty
                     ? null
                     : () async {
                         await txCtrl.migrateTransactions(
-                            category.name, currentSelected);
+                          category.name,
+                          currentSelected,
+                        );
                         await _categoryService.deleteCategory(category.id);
                         if (ctx.mounted) Navigator.pop(ctx);
                       },
                 style: ElevatedButton.styleFrom(
                   backgroundColor: AppColors.primary,
                 ),
-                child: Text(AppLocalizations.of(context)!.migrateDelete,
-                    style: TextStyle(color: Colors.white)),
+                child: Text(
+                  AppLocalizations.of(context)!.migrateDelete,
+                  style: TextStyle(color: Colors.white),
+                ),
               ),
             ],
           );
@@ -217,13 +257,18 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
       appBar: AppBar(
         title: Text(
           "Manage Categories",
-          style: AppType.titleMedium(isDark ? Colors.white : AppColors.lightTextPrimary),
+          style: AppType.titleMedium(
+            isDark ? Colors.white : AppColors.lightTextPrimary,
+          ),
         ),
         centerTitle: true,
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: Icon(Icons.arrow_back_ios_new, color: isDark ? Colors.white : AppColors.lightTextPrimary),
+          icon: Icon(
+            Icons.arrow_back_ios_new,
+            color: isDark ? Colors.white : AppColors.lightTextPrimary,
+          ),
           onPressed: () => Navigator.of(context).pop(),
         ),
       ),
@@ -237,13 +282,16 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
         ),
         child: SafeArea(
           child: StreamBuilder<List<CategoryModel>>(
-            stream: _categoriesStream ??= _categoryService.getCategoriesStream(),
+            stream: _categoriesStream ??= _categoryService
+                .getCategoriesStream(),
             builder: (context, snapshot) {
               if (snapshot.hasError) {
                 return Center(
                   child: Text(
                     AppLocalizations.of(context)!.errorLoadingCategories,
-                    style: TextStyle(color: isDark ? Colors.white : AppColors.lightTextPrimary),
+                    style: TextStyle(
+                      color: isDark ? Colors.white : AppColors.lightTextPrimary,
+                    ),
                   ),
                 );
               }
@@ -257,14 +305,20 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
                 return Center(
                   child: Text(
                     AppLocalizations.of(context)!.categoriesFound,
-                    style: TextStyle(color: isDark ? Colors.white54 : AppColors.lightTextSecondary),
+                    style: TextStyle(
+                      color: isDark
+                          ? Colors.white54
+                          : AppColors.lightTextSecondary,
+                    ),
                   ),
                 );
               }
 
               return Center(
                 child: ConstrainedBox(
-                  constraints: BoxConstraints(maxWidth: Responsive.contentMaxWidth(context)),
+                  constraints: BoxConstraints(
+                    maxWidth: Responsive.contentMaxWidth(context),
+                  ),
                   child: GridView.builder(
                     padding: EdgeInsets.all(16.w),
                     gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(
@@ -295,9 +349,7 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
 
   Widget _buildCategoryTile(CategoryModel cat) {
     final isDark = _cachedTheme.brightness == Brightness.dark;
-    final color = cat.color != null
-        ? Color(cat.color!)
-        : AppColors.primary;
+    final color = cat.color != null ? Color(cat.color!) : AppColors.primary;
     final icon = IconHelper.getIconFromCode(cat.iconCode);
 
     return GestureDetector(
@@ -324,7 +376,9 @@ class _CategoryManagementScreenState extends State<CategoryManagementScreen> {
             Text(
               titleCaseCategory(cat.name),
               textAlign: TextAlign.center,
-              style: AppType.labelMedium(isDark ? Colors.white : AppColors.lightTextPrimary),
+              style: AppType.labelMedium(
+                isDark ? Colors.white : AppColors.lightTextPrimary,
+              ),
               maxLines: 2,
               overflow: TextOverflow.ellipsis,
             ),
@@ -349,6 +403,13 @@ class _CategoryDialogState extends State<_CategoryDialog> {
   final _nameController = TextEditingController();
   int _selectedColor = AppColors.primary.toARGB32();
   int _selectedIconCode = Icons.category.codePoint;
+
+  /// Why the last save was rejected (null when there is nothing to report).
+  ///
+  /// The dialog used to validate with a bare `return`: it stayed open and
+  /// NOTHING happened, so an empty name was indistinguishable from a dead
+  /// Save button.
+  String? _error;
 
   /// `'fixed'`, `'ignored'`, or null for Auto (keyword classifier decides).
   String? _treatmentOverride;
@@ -416,8 +477,9 @@ class _CategoryDialogState extends State<_CategoryDialog> {
       _selectedColor = widget.category!.color ?? AppColors.primary.toARGB32();
       _selectedIconCode = widget.category!.iconCode ?? Icons.category.codePoint;
       final treatment = widget.category!.treatmentOverride;
-      _treatmentOverride =
-          (treatment == 'fixed' || treatment == 'ignored') ? treatment : null;
+      _treatmentOverride = (treatment == 'fixed' || treatment == 'ignored')
+          ? treatment
+          : null;
     }
   }
 
@@ -429,11 +491,14 @@ class _CategoryDialogState extends State<_CategoryDialog> {
       onSelected: (_) => setState(() => _treatmentOverride = value),
       showCheckmark: false,
       selectedColor: Color(_selectedColor).withValues(alpha: 0.25),
-      backgroundColor:
-          isDark ? Colors.white.withValues(alpha: 0.05) : AppColors.lightSurfaceCard,
-      labelStyle: AppType.labelMedium(selected
+      backgroundColor: isDark
+          ? Colors.white.withValues(alpha: 0.05)
+          : AppColors.lightSurfaceCard,
+      labelStyle: AppType.labelMedium(
+        selected
             ? Color(_selectedColor)
-            : (isDark ? Colors.white70 : AppColors.lightTextSecondary)),
+            : (isDark ? Colors.white70 : AppColors.lightTextSecondary),
+      ),
       side: BorderSide(
         color: selected
             ? Color(_selectedColor)
@@ -463,18 +528,30 @@ class _CategoryDialogState extends State<_CategoryDialog> {
           children: [
             Text(
               widget.category == null ? "New Category" : "Edit Category",
-              style: AppType.titleLarge(isDark ? Colors.white : AppColors.lightTextPrimary),
+              style: AppType.titleLarge(
+                isDark ? Colors.white : AppColors.lightTextPrimary,
+              ),
               textAlign: TextAlign.center,
             ),
             SizedBox(height: 20.h),
             TextField(
               controller: _nameController,
-              style: TextStyle(color: isDark ? Colors.white : AppColors.lightTextPrimary),
+              style: TextStyle(
+                color: isDark ? Colors.white : AppColors.lightTextPrimary,
+              ),
               decoration: InputDecoration(
                 labelText: "Category Name",
-                labelStyle: TextStyle(color: isDark ? Colors.white54 : AppColors.lightTextSecondary),
+                labelStyle: TextStyle(
+                  color: isDark ? Colors.white54 : AppColors.lightTextSecondary,
+                ),
+                // The rejection is REPORTED here: the dialog used to close
+                // the loop with a bare `return`, so a missing name looked
+                // exactly like a dead Save button.
+                errorText: _error,
                 enabledBorder: OutlineInputBorder(
-                  borderSide: BorderSide(color: isDark ? Colors.white24 : AppColors.lightBorder),
+                  borderSide: BorderSide(
+                    color: isDark ? Colors.white24 : AppColors.lightBorder,
+                  ),
                 ),
                 focusedBorder: OutlineInputBorder(
                   borderSide: BorderSide(color: Color(_selectedColor)),
@@ -491,7 +568,9 @@ class _CategoryDialogState extends State<_CategoryDialog> {
             SizedBox(height: 4.h),
             Text(
               AppLocalizations.of(context)!.howCategoryCountsTowardSmart,
-              style: AppType.labelSmall(isDark ? Colors.white54 : AppColors.lightTextSecondary),
+              style: AppType.labelSmall(
+                isDark ? Colors.white54 : AppColors.lightTextSecondary,
+              ),
             ),
             SizedBox(height: 10.h),
             Wrap(
@@ -504,7 +583,12 @@ class _CategoryDialogState extends State<_CategoryDialog> {
               ],
             ),
             SizedBox(height: 20.h),
-            Text(AppLocalizations.of(context)!.color, style: TextStyle(color: isDark ? Colors.white70 : AppColors.lightTextSecondary)),
+            Text(
+              AppLocalizations.of(context)!.color,
+              style: TextStyle(
+                color: isDark ? Colors.white70 : AppColors.lightTextSecondary,
+              ),
+            ),
             SizedBox(height: 10.h),
             Wrap(
               spacing: 8.w,
@@ -519,7 +603,12 @@ class _CategoryDialogState extends State<_CategoryDialog> {
                       color: Color(c),
                       shape: BoxShape.circle,
                       border: _selectedColor == c
-                          ? Border.all(color: isDark ? Colors.white : AppColors.lightTextPrimary, width: 3)
+                          ? Border.all(
+                              color: isDark
+                                  ? Colors.white
+                                  : AppColors.lightTextPrimary,
+                              width: 3,
+                            )
                           : null,
                     ),
                   ),
@@ -527,7 +616,12 @@ class _CategoryDialogState extends State<_CategoryDialog> {
               }).toList(),
             ),
             SizedBox(height: 20.h),
-            Text(AppLocalizations.of(context)!.icon, style: TextStyle(color: isDark ? Colors.white70 : AppColors.lightTextSecondary)),
+            Text(
+              AppLocalizations.of(context)!.icon,
+              style: TextStyle(
+                color: isDark ? Colors.white70 : AppColors.lightTextSecondary,
+              ),
+            ),
             SizedBox(height: 10.h),
             SizedBox(
               height: 200.h,
@@ -547,7 +641,9 @@ class _CategoryDialogState extends State<_CategoryDialog> {
                       decoration: BoxDecoration(
                         color: _selectedIconCode == icon.codePoint
                             ? Color(_selectedColor).withValues(alpha: 0.3)
-                            : isDark ? Colors.white.withValues(alpha: 0.05) : AppColors.lightSurfaceCard,
+                            : isDark
+                            ? Colors.white.withValues(alpha: 0.05)
+                            : AppColors.lightSurfaceCard,
                         borderRadius: BorderRadius.circular(8.r),
                         border: _selectedIconCode == icon.codePoint
                             ? Border.all(color: Color(_selectedColor))
@@ -557,7 +653,9 @@ class _CategoryDialogState extends State<_CategoryDialog> {
                         icon,
                         color: _selectedIconCode == icon.codePoint
                             ? Color(_selectedColor)
-                            : isDark ? Colors.white54 : AppColors.lightTextSecondary,
+                            : isDark
+                            ? Colors.white54
+                            : AppColors.lightTextSecondary,
                         size: 24.sp,
                       ),
                     ),
@@ -568,7 +666,13 @@ class _CategoryDialogState extends State<_CategoryDialog> {
             SizedBox(height: 20.h),
             ElevatedButton(
               onPressed: () {
-                if (_nameController.text.trim().isEmpty) return;
+                // The rejection has to be REPORTED. The bare `return` here
+                // left the dialog open with NOTHING happening, so an empty
+                // name was indistinguishable from a dead Save button.
+                if (_nameController.text.trim().isEmpty) {
+                  setState(() => _error = AppStrings.categoryNameRequired);
+                  return;
+                }
 
                 final finalModel = CategoryModel(
                   id: widget.category?.id ?? '',

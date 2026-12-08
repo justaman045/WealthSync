@@ -86,7 +86,8 @@ LiabilityResult recalculateLiability({
   required int? numberOfPayments,
   required DateTime? termEndDate,
   required DateTime startDate,
-  required List<double> paymentsMade, // amounts actually paid toward this liability
+  required List<double>
+  paymentsMade, // amounts actually paid toward this liability
   required DateTime asOf,
 }) {
   final monthlyRate = interestRate / 12 / 100;
@@ -109,8 +110,7 @@ LiabilityResult recalculateLiability({
     double r = monthlyRate;
     int n = monthsElapsed.clamp(0, monthsTotal.toDouble()).toInt();
     double factor = math.pow(1 + r, n).toDouble();
-    remaining = principal * factor -
-        monthlyPayment * (factor - 1) / r;
+    remaining = principal * factor - monthlyPayment * (factor - 1) / r;
 
     // Track interest and principal components from the amortization schedule.
     double bal = principal;
@@ -146,18 +146,21 @@ LiabilityResult recalculateLiability({
               paymentsMade.last < monthlyPayment)) &&
       paymentsMade.isNotEmpty &&
       paymentsMade.last < monthlyPayment) {
-    remaining = (remaining + (monthlyPayment - paymentsMade.last))
-        .clamp(0, principal);
+    remaining = (remaining + (monthlyPayment - paymentsMade.last)).clamp(
+      0,
+      principal,
+    );
   }
 
-  final monthlyDue = calculationMethod == CalculationMethod.amortizing &&
+  final monthlyDue =
+      calculationMethod == CalculationMethod.amortizing &&
           monthlyRate > 0 &&
           monthsTotal > 0
       ? (principal *
-              monthlyRate *
-              math.pow(1 + monthlyRate, monthsTotal) /
-              (math.pow(1 + monthlyRate, monthsTotal) - 1))
-          .toDouble()
+                monthlyRate *
+                math.pow(1 + monthlyRate, monthsTotal) /
+                (math.pow(1 + monthlyRate, monthsTotal) - 1))
+            .toDouble()
       : monthlyPayment;
 
   return LiabilityResult(
@@ -193,15 +196,19 @@ List<AmortizationRow> buildAmortizationSchedule({
     final interest = (opening * r).toDouble();
     final principalPart = (monthlyPayment - interest).toDouble();
     final actualPrincipal = principalPart.clamp(0, opening).toDouble();
-    outstanding = (opening - actualPrincipal).clamp(0, double.infinity).toDouble();
-    schedule.add(AmortizationRow(
-      month: m,
-      openingBalance: opening,
-      principalPaid: actualPrincipal,
-      interestPaid: interest,
-      totalPayment: monthlyPayment,
-      closingBalance: outstanding,
-    ));
+    outstanding = (opening - actualPrincipal)
+        .clamp(0, double.infinity)
+        .toDouble();
+    schedule.add(
+      AmortizationRow(
+        month: m,
+        openingBalance: opening,
+        principalPaid: actualPrincipal,
+        interestPaid: interest,
+        totalPayment: monthlyPayment,
+        closingBalance: outstanding,
+      ),
+    );
     if (outstanding == 0) break;
   }
   return schedule;
@@ -218,6 +225,13 @@ enum CreditCardEntryError {
 
   /// The outstanding balance is negative.
   invalidBalance,
+
+  /// The write itself failed (a network / permission error).
+  ///
+  /// A failed write must be REPORTED: the sheet used to leave the spinner
+  /// running (or close as if the card had been created), so a failed save was
+  /// indistinguishable from a dead Save button.
+  saveFailed,
 }
 
 /// Validates the raw values typed into the credit-card sheet.
@@ -317,8 +331,8 @@ double totalLiabilityOutstanding(Iterable<RecurringPayment> payments) {
   double total = 0;
   for (final payment in payments) {
     if (!payment.isActive || !payment.kind.isLiability) continue;
-    double owed = payment.autoCalculate &&
-            payment.autoCalculatedOutstanding.isFinite
+    double owed =
+        payment.autoCalculate && payment.autoCalculatedOutstanding.isFinite
         ? payment.autoCalculatedOutstanding
         : (payment.outstanding ?? 0);
     total += owed.clamp(0, double.infinity);

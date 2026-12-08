@@ -16,7 +16,11 @@ void main() {
   ) async {
     await launchAndSignIn(tester);
     await tapNavTab(tester, Icons.tune_rounded, 'Settings');
-    await tapUntilMarker(tester, find.text('General'), find.text('Currency (INR)'));
+    await tapUntilMarker(
+      tester,
+      find.text('General'),
+      find.text('Currency (INR)'),
+    );
 
     // ── 1. Currency: INR → USD → INR ────────────────────────────────────────
     await tapWhenVisible(tester, find.text('Currency (INR)'));
@@ -33,31 +37,44 @@ void main() {
 
     // ── 2. Dark Mode: toggle on, verify, toggle back ────────────────────────
     final darkSwitch = find.descendant(
-      of: find.ancestor(of: find.text('Dark Mode'), matching: find.byType(SettingsTile)),
+      of: find.ancestor(
+        of: find.text('Dark Mode'),
+        matching: find.byType(SettingsTile),
+      ),
       matching: find.byType(Switch),
     );
     await scrollUntilVisible(tester, darkSwitch);
     // The theme is a device-level preference that outlives sign-out and the
     // account wipe, so an earlier file (or a previous run on this install) may
     // have left dark mode on. Normalise before asserting the toggle round-trip.
+    //
+    // Every tap goes through `tapWhenVisible`: the switch sits ~1300 px down
+    // the settings list, and a raw `tester.tap` on an off-screen widget is a
+    // SILENT no-op — the tap lands on nothing, the theme never changes, and
+    // the assertion below fails for a reason that has nothing to do with the
+    // feature under test.
     if (tester.widget<Switch>(darkSwitch).value) {
-      await tester.tap(darkSwitch, warnIfMissed: false);
+      await tapWhenVisible(tester, darkSwitch);
       await pumpAndSettleSafe(tester);
     }
     expect(tester.widget<Switch>(darkSwitch).value, isFalse);
 
-    await tester.tap(darkSwitch, warnIfMissed: false);
+    await tapWhenVisible(tester, darkSwitch);
     await pumpAndSettleSafe(tester);
     expect(app.themeController.themeMode, ThemeMode.dark);
 
-    await tester.tap(darkSwitch, warnIfMissed: false);
+    await tapWhenVisible(tester, darkSwitch);
     await pumpAndSettleSafe(tester);
     expect(app.themeController.themeMode, isNot(ThemeMode.dark));
 
     // ── 3. About App (Settings → Data & Support) ────────────────────────────
     await popScreen(tester); // General → Settings
     await waitFor(tester, find.text('Data & Support'));
-    await tapUntilMarker(tester, find.text('Data & Support'), find.text('About App'));
+    await tapUntilMarker(
+      tester,
+      find.text('Data & Support'),
+      find.text('About App'),
+    );
     await tapWhenVisible(tester, find.text('About App'));
     await waitFor(tester, find.text('About Application'));
     expect(find.text('Acknowledgements'), findsWidgets);

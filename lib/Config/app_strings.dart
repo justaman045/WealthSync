@@ -44,6 +44,32 @@ class AppStrings {
   static const String assetEntryInvalidAmount =
       'Enter an amount greater than zero';
 
+  // A write that FAILS must be reported too: the sheet used to leave the
+  // spinner running (or close as if the entry had been created), so a failed
+  // save was indistinguishable from a dead Save button.
+  static const String assetEntrySaveFailed =
+      'Could not save. Check your connection and try again.';
+
+  // ---- Savings challenges ----
+  // The custom-challenge sheet validated the name with a bare `return`: it
+  // stayed open and NOTHING happened, so an empty name was indistinguishable
+  // from a dead "Start Challenge" button. The rejection has to be REPORTED.
+  static const String challengeNameRequired = 'Enter a name for your challenge';
+
+  // ---- Categories ----
+  // The category dialog validated the name with a bare `return`: it stayed
+  // open and NOTHING happened, so an empty name was indistinguishable from a
+  // dead Save button. The rejection has to be REPORTED.
+  static const String categoryNameRequired = 'Enter a category name';
+
+  // The auto-tag rule dialogs did the same with an empty keyword and with an
+  // empty category name.
+  static const String keywordRequired = 'Enter a keyword';
+
+  // A duplicate category name is a rejection too — the dialog used to close
+  // silently, so the user could not tell it apart from a successful create.
+  static const String categoryAlreadyExists = 'That category already exists';
+
   // ---- Budget ----
   static const String budgeting = 'Budgeting';
   static const String categoryBudgets = 'Category Budgets';
@@ -122,7 +148,8 @@ class AppStrings {
   static const String backupRestoreFromFile = 'Restore From Backup File';
 
   // ---- Data export (privacy screen) ----
-  static const String dataExportReady = 'Your data export file has been created.';
+  static const String dataExportReady =
+      'Your data export file has been created.';
   static const String dataExportTitle = 'Data Ready';
   static const String dataExportIncompleteTitle = 'Export incomplete';
 
@@ -144,8 +171,7 @@ class AppStrings {
       'Customers see \'Coming Soon\'; admins can still use it.';
   static const String statusHiddenHint =
       'Removed for everyone, including admins. Toggle back anytime.';
-  static const String criticalFeatureTitle =
-      'This is a core feature';
+  static const String criticalFeatureTitle = 'This is a core feature';
   static const String criticalFeatureWarning =
       'Disabling a core feature affects the main experience. Only admins can '
       'bring it back here.';

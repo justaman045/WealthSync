@@ -88,10 +88,10 @@ void main() {
   setUpAll(() {
     expect(workflowFile.existsSync(), isTrue);
     workflow = workflowFile.readAsStringSync();
-    jobNames = RegExp(r'^  ([A-Za-z0-9_-]+):$', multiLine: true)
-        .allMatches(workflow)
-        .map((m) => m.group(1)!)
-        .toList();
+    jobNames = RegExp(
+      r'^  ([A-Za-z0-9_-]+):$',
+      multiLine: true,
+    ).allMatches(workflow).map((m) => m.group(1)!).toList();
   });
 
   group('jobs', () {
@@ -113,10 +113,7 @@ void main() {
 
     test('the release only publishes after the APK smoke test passed', () {
       final release = job('release');
-      expect(
-        RegExp(r'needs: \[[^\]]*build[^\]]*\]').hasMatch(release),
-        isTrue,
-      );
+      expect(RegExp(r'needs: \[[^\]]*build[^\]]*\]').hasMatch(release), isTrue);
       expect(release, contains('android_smoke'));
       expect(
         release,
@@ -125,27 +122,30 @@ void main() {
       );
     });
 
-    test('the version metadata is committed before the release is published',
-        () {
-      // Publishing is the one irreversible, user-visible step, so it goes
-      // last. It used to run FIRST: a failed version commit (a rejected
-      // push, a rebase that did not apply) left a PUBLIC release published
-      // while `master` still carried the previous pubspec.yaml and
-      // app_version.json — so the referral links and the background update
-      // check kept pointing at the older version while the new APK was
-      // already downloadable.
-      final release = job('release');
-      final commit = release.indexOf('- name: Commit version bump');
-      final publish = release.indexOf('- name: Create GitHub release');
-      expect(commit, isNot(-1), reason: 'the version commit step is missing');
-      expect(publish, isNot(-1), reason: 'the release step is missing');
-      expect(
-        commit,
-        lessThan(publish),
-        reason: 'the version metadata must be committed before the release is '
-            'published, so a failed commit publishes nothing',
-      );
-    });
+    test(
+      'the version metadata is committed before the release is published',
+      () {
+        // Publishing is the one irreversible, user-visible step, so it goes
+        // last. It used to run FIRST: a failed version commit (a rejected
+        // push, a rebase that did not apply) left a PUBLIC release published
+        // while `master` still carried the previous pubspec.yaml and
+        // app_version.json — so the referral links and the background update
+        // check kept pointing at the older version while the new APK was
+        // already downloadable.
+        final release = job('release');
+        final commit = release.indexOf('- name: Commit version bump');
+        final publish = release.indexOf('- name: Create GitHub release');
+        expect(commit, isNot(-1), reason: 'the version commit step is missing');
+        expect(publish, isNot(-1), reason: 'the release step is missing');
+        expect(
+          commit,
+          lessThan(publish),
+          reason:
+              'the version metadata must be committed before the release is '
+              'published, so a failed commit publishes nothing',
+        );
+      },
+    );
 
     test('the version commit survives a concurrent master push', () {
       // Several master pushes in a row start several release jobs, and they
@@ -276,13 +276,11 @@ void main() {
       expect(
         integration,
         contains('script: bash tool/run_integration_tests.sh'),
-        reason: 'The emulator action executes `script:` one line at a time; a '
+        reason:
+            'The emulator action executes `script:` one line at a time; a '
             'multi-line script silently only runs its first line.',
       );
-      expect(
-        File('tool/run_integration_tests.sh').existsSync(),
-        isTrue,
-      );
+      expect(File('tool/run_integration_tests.sh').existsSync(), isTrue);
     });
 
     test('a master push gates the release on a critical E2E subset', () {
@@ -290,12 +288,12 @@ void main() {
       expect(
         integration,
         contains("github.event_name == 'push'"),
-        reason: 'Every master push must be driven end-to-end before its APK '
+        reason:
+            'Every master push must be driven end-to-end before its APK '
             'can publish; a nightly-only suite lets a release ship untested.',
       );
       expect(integration, contains('E2E_FILES'));
-      final runner =
-          File('tool/run_integration_tests.sh').readAsStringSync();
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
       expect(
         runner,
         contains('E2E_FILES'),
@@ -304,7 +302,8 @@ void main() {
       expect(
         runner,
         contains('names a missing test file'),
-        reason: 'A typo in E2E_FILES must fail the job, not run zero files and '
+        reason:
+            'A typo in E2E_FILES must fail the job, not run zero files and '
             'report a false green.',
       );
       // Every file named by the release gate must exist, or the gate fails
@@ -335,13 +334,15 @@ void main() {
       //
       // The fix belongs in the TEST, not in the guard: a data-loss guard must
       // never be weakened to make a test pass.
-      final source =
-          File('integration_test/full_backup_test.dart').readAsStringSync();
+      final source = File(
+        'integration_test/full_backup_test.dart',
+      ).readAsStringSync();
 
       expect(
         source,
         contains('clearLocalSnapshot'),
-        reason: 'The file must clear the device storage it writes to, or it '
+        reason:
+            'The file must clear the device storage it writes to, or it '
             'fails on every run after the first.',
       );
 
@@ -358,7 +359,8 @@ void main() {
       expect(
         clearIndex,
         lessThan(writeIndex),
-        reason: 'The storage must be cleared BEFORE the write — clearing it '
+        reason:
+            'The storage must be cleared BEFORE the write — clearing it '
             'only afterwards leaves the stale copy in place for the next run.',
       );
     });
@@ -544,7 +546,8 @@ void main() {
       expect(
         workflow,
         contains('pre-emulator-launch-script: bash tool/ci_emulator_config.sh'),
-        reason: 'The AVD must be pinned BEFORE the first launch — the runner '
+        reason:
+            'The AVD must be pinned BEFORE the first launch — the runner '
             'script restarts the emulator per file with `-avd`, so the size '
             'has to live in the AVD config, not in a launch flag.',
       );
@@ -559,7 +562,8 @@ void main() {
       expect(
         runner,
         contains('E2E_EXPECT_WIDTH'),
-        reason: 'The expected viewport must be overridable, like the GPU '
+        reason:
+            'The expected viewport must be overridable, like the GPU '
             'mode, so a developer can point the suite at another screen.',
       );
 
@@ -587,7 +591,8 @@ void main() {
       expect(
         scriptWidth,
         workflowWidth,
-        reason: 'The AVD pin and the post-boot assertion must name the same '
+        reason:
+            'The AVD pin and the post-boot assertion must name the same '
             'width, or the assertion fails on a screen the script just set.',
       );
 
@@ -597,74 +602,77 @@ void main() {
         r'E2E_EXPECT_DENSITY:\s*"([^"]+)"',
       ).firstMatch(workflow)?.group(1);
       expect(density, isNotNull);
-      final logicalWidth = (int.parse(workflowWidth!) * 160) ~/ int.parse(density!);
+      final logicalWidth =
+          (int.parse(workflowWidth!) * 160) ~/ int.parse(density!);
       expect(
         logicalWidth,
         411,
-        reason: 'The E2E suite is written against a 411-logical-pixel-wide '
+        reason:
+            'The E2E suite is written against a 411-logical-pixel-wide '
             'screen. Changing the viewport means the suite has to be '
             're-validated on the new one.',
       );
     });
 
-    test('the E2E runner pre-grants the runtime permissions the app asks for',
-        () {
-      // The location permission prompt is MODAL. An automated test has nobody
-      // to tap "Allow", so the app's first render — which waits for the geo
-      // lookup — never completes and the Wealth Builder stays on its skeleton
-      // grid forever. That is what failed 6 of the 26 CI files.
-      //
-      // `pm grant` only works on an INSTALLED package, and `flutter test`
-      // installs the APK as part of running a file. So the runner has to
-      // install the app itself, before the first file, and grant the
-      // permissions there.
-      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+    test(
+      'the E2E runner pre-grants the runtime permissions the app asks for',
+      () {
+        // The location permission prompt is MODAL. An automated test has nobody
+        // to tap "Allow", so the app's first render — which waits for the geo
+        // lookup — never completes and the Wealth Builder stays on its skeleton
+        // grid forever. That is what failed 6 of the 26 CI files.
+        //
+        // `pm grant` only works on an INSTALLED package, and `flutter test`
+        // installs the APK as part of running a file. So the runner has to
+        // install the app itself, before the first file, and grant the
+        // permissions there.
+        final runner = File('tool/run_integration_tests.sh').readAsStringSync();
 
-      expect(
-        runner,
-        contains('pm grant'),
-        reason: 'The runner must grant the runtime permissions the app would '
-            'otherwise ask for at runtime — a modal prompt has no one to '
-            'answer it in an automated test.',
-      );
-      expect(
-        runner,
-        contains('ACCESS_FINE_LOCATION'),
-      );
-      expect(
-        runner,
-        contains('ACCESS_COARSE_LOCATION'),
-      );
-      expect(
-        runner,
-        contains('pm path'),
-        reason: '`pm grant` fails on a package that is not installed, so the '
-            'runner must make sure the app is on the device first.',
-      );
-      expect(
-        runner,
-        contains('adb install'),
-        reason: 'The runner must install the app before granting the '
-            'permissions.',
-      );
+        expect(
+          runner,
+          contains('pm grant'),
+          reason:
+              'The runner must grant the runtime permissions the app would '
+              'otherwise ask for at runtime — a modal prompt has no one to '
+              'answer it in an automated test.',
+        );
+        expect(runner, contains('ACCESS_FINE_LOCATION'));
+        expect(runner, contains('ACCESS_COARSE_LOCATION'));
+        expect(
+          runner,
+          contains('pm path'),
+          reason:
+              '`pm grant` fails on a package that is not installed, so the '
+              'runner must make sure the app is on the device first.',
+        );
+        expect(
+          runner,
+          contains('adb install'),
+          reason:
+              'The runner must install the app before granting the '
+              'permissions.',
+        );
 
-      // The grant has to happen for EVERY file, not once: the launch-retry
-      // path runs `pm clear`, which resets the runtime permissions.
-      final prepareCalls = RegExp(r'^\s*prepare_app\s*$', multiLine: true)
-          .allMatches(runner)
-          .length;
-      expect(
-        prepareCalls,
-        greaterThanOrEqualTo(1),
-        reason: 'The preparation must be invoked from the runner.',
-      );
-      expect(
-        runner,
-        contains('pm clear'),
-        reason: 'The launch-retry path wipes the app sandbox — and with it '
-            'the runtime permissions, which then have to be granted again.',
-      );
-    });
+        // The grant has to happen for EVERY file, not once: the launch-retry
+        // path runs `pm clear`, which resets the runtime permissions.
+        final prepareCalls = RegExp(
+          r'^\s*prepare_app\s*$',
+          multiLine: true,
+        ).allMatches(runner).length;
+        expect(
+          prepareCalls,
+          greaterThanOrEqualTo(1),
+          reason: 'The preparation must be invoked from the runner.',
+        );
+        expect(
+          runner,
+          contains('pm clear'),
+          reason:
+              'The launch-retry path wipes the app sandbox — and with it '
+              'the runtime permissions, which then have to be granted again.',
+        );
+      },
+    );
 
     test('the E2E runner gives every file enough time to finish', () {
       // `wealth_sweep_1/2/3_test` each drive seven add-verify-delete round
@@ -684,7 +692,8 @@ void main() {
       expect(
         timeoutMatch,
         isNotNull,
-        reason: 'The per-file timeout must be a single, overridable '
+        reason:
+            'The per-file timeout must be a single, overridable '
             'setting — hard-coded values drift between the run and the '
             'failure message.',
       );
@@ -692,7 +701,8 @@ void main() {
       expect(
         minutes,
         greaterThanOrEqualTo(25),
-        reason: 'The slowest file needs more than 15 minutes on the software '
+        reason:
+            'The slowest file needs more than 15 minutes on the software '
             'renderer, so the timeout must leave room for the finalization '
             'that follows the last assertion.',
       );
@@ -702,7 +712,8 @@ void main() {
       expect(
         runner,
         contains(r'launch_reason="${E2E_FILE_TIMEOUT_MIN:-25}m timeout'),
-        reason: 'The launch-failure reason must use the same timeout value '
+        reason:
+            'The launch-failure reason must use the same timeout value '
             'as the run itself.',
       );
       expect(
@@ -724,29 +735,30 @@ void main() {
       // ~86). The old 24 px margin let a covered target pass every geometric
       // check: the CI screenshot proved it — "Outstanding" was under the nav
       // pill.
-      final reachability =
-          File('integration_test/reachability.dart').readAsStringSync();
-      final helpers =
-          File('integration_test/test_helpers.dart').readAsStringSync();
+      final reachability = File(
+        'integration_test/reachability.dart',
+      ).readAsStringSync();
+      final helpers = File(
+        'integration_test/test_helpers.dart',
+      ).readAsStringSync();
 
       // The logic lives in its own file so it can be UNIT tested: the
       // helpers file is a 2 000-line harness that a widget test cannot
       // import without dragging the whole app bootstrap in.
-      expect(
-        File('integration_test/reachability.dart').existsSync(),
-        isTrue,
-      );
+      expect(File('integration_test/reachability.dart').existsSync(), isTrue);
       expect(
         reachability,
         contains('ModalRoute.of'),
-        reason: 'A target inside a modal route (a bottom sheet) is drawn OVER '
+        reason:
+            'A target inside a modal route (a bottom sheet) is drawn OVER '
             'the nav bar, so it is never covered — the route check keeps the '
             'bar from shrinking the band for the sheet fields.',
       );
       expect(
         reachability,
         contains('isWithinElement'),
-        reason: 'The nav bar\'s OWN children (the tab icons) are ON the bar, '
+        reason:
+            'The nav bar\'s OWN children (the tab icons) are ON the bar, '
             'not under it. Excluding them would break `tapNavTab` — i.e. '
             'every test that switches tabs.',
       );
@@ -754,24 +766,75 @@ void main() {
       // The reachability check itself: it must consult the overlay, and it
       // must NOT use the plain bottom margin (that is the check that let the
       // covered target through).
-      final reachable =
-          _functionBody(reachability, 'bool isReachable(');
+      final reachable = _functionBody(reachability, 'bool isReachable(');
       expect(
         reachable,
-        contains('overlayCoverTop'),
+        contains('isCoveredByOverlay'),
         reason: 'The reachability check must consult the overlay.',
       );
       expect(
         reachable,
-        contains('rect.center.dy > coverTop'),
-        reason: 'A target whose centre is below the overlay\'s top edge is '
-            'covered by it and must not be treated as reachable.',
+        contains('isInsideView'),
+        reason:
+            'The reachability check must enforce the view bound. The overlay '
+            'check is an ADDITIONAL exclusion, not a replacement for it.',
       );
       expect(
         reachable,
         isNot(contains('size.height - margin')),
-        reason: 'The plain bottom margin is the check that let a nav-covered '
+        reason:
+            'The plain bottom margin is the check that let a nav-covered '
             'target through.',
+      );
+
+      // The overlay exclusion does NOT REPLACE the view bound. It replaced
+      // it for a while, and on a pushed screen (the General settings screen
+      // has no nav bar at all) the bottom bound vanished: a target ~1300 px
+      // down the list was called "reachable", the scroll helper returned
+      // without scrolling, and the tap landed on nothing. The two checks are
+      // INDEPENDENT exclusions.
+      final insideView = _functionBody(reachability, 'bool isInsideView(');
+      expect(
+        insideView,
+        contains('rect.center.dy > size.height'),
+        reason:
+            'The target must be inside the VIEW. The overlay check is an '
+            'additional exclusion, not a replacement for the view bound.',
+      );
+
+      // The overlay exclusion is GEOMETRIC: the pill's background only
+      // absorbs a tap over its rounded rectangle, so the hit test cannot
+      // see the corner arcs or the margin strip around it.
+      final coveredByOverlay = _functionBody(
+        reachability,
+        'bool isCoveredByOverlay(',
+      );
+      expect(
+        coveredByOverlay,
+        contains('center.dy > coverTop'),
+        reason:
+            'A target whose centre is below the overlay\'s top edge is '
+            'covered by it and must not be treated as reachable.',
+      );
+
+      // "On screen" is not the same thing as "reachable": a target can be
+      // inside the view and still be painted over. The hit test is the
+      // honest criterion — it is exactly what the framework does with the
+      // pointer event.
+      expect(
+        reachable,
+        contains('isHitTestable'),
+        reason:
+            'The reachability check must verify that a tap at the '
+            "target's centre would actually reach it.",
+      );
+      expect(
+        reachability,
+        contains('isRenderObjectAncestorOfTarget'),
+        reason:
+            'The hit test must use the framework\'s own ancestor check — '
+            'the same one Flutter uses for `warnIfMissed` — so the harness '
+            'and the framework agree about what "the tap arrived" means.',
       );
 
       // The helpers must pass the REAL nav bar as the overlay, and both
@@ -796,12 +859,14 @@ void main() {
       );
     });
 
-    test('the release smoke test installs the built artifact', () {      final smoke = job('android_smoke');
+    test('the release smoke test installs the built artifact', () {
+      final smoke = job('android_smoke');
       expect(smoke, contains('bash tool/smoke_release_apk.sh'));
       expect(
         File('tool/smoke_release_apk.sh').existsSync(),
         isTrue,
-        reason: 'R8 minify is ON: a release-only crash is invisible to every '
+        reason:
+            'R8 minify is ON: a release-only crash is invisible to every '
             'debug-build test.',
       );
     });
@@ -811,7 +876,8 @@ void main() {
         expect(
           job(name),
           contains("github.ref == 'refs/heads/master'"),
-          reason: '$name must not publish from a manually dispatched feature '
+          reason:
+              '$name must not publish from a manually dispatched feature '
               'branch.',
         );
       }
@@ -821,7 +887,8 @@ void main() {
       expect(
         job('integration_test'),
         contains('Validate E2E credentials'),
-        reason: 'Empty dart-defines surface as a misleading '
+        reason:
+            'Empty dart-defines surface as a misleading '
             'firebase_auth/channel-error after the emulator has booted.',
       );
     });
@@ -855,7 +922,8 @@ void main() {
       expect(
         deploy.indexOf('--dry-run'),
         lessThan(deploy.indexOf('Deploy Firestore rules')),
-        reason: 'The dry run must compile the rules before anything is written.',
+        reason:
+            'The dry run must compile the rules before anything is written.',
       );
       // This project stays on the Spark plan, where Cloud Storage cannot be
       // provisioned: `--only storage` always aborts with "Firebase Storage has
@@ -864,16 +932,16 @@ void main() {
       expect(
         deploy,
         isNot(contains(',storage')),
-        reason: 'No Storage bucket exists on Spark; adding the target aborts '
+        reason:
+            'No Storage bucket exists on Spark; adding the target aborts '
             'the whole deploy.',
       );
       expect(deploy, contains('Deploy Firestore rules and indexes'));
       expect(
         deploy,
-        contains(
-          r'FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}',
-        ),
-        reason: 'The deploy token is read from the environment, never a script.',
+        contains(r'FIREBASE_TOKEN: ${{ secrets.FIREBASE_TOKEN }}'),
+        reason:
+            'The deploy token is read from the environment, never a script.',
       );
     });
 
@@ -895,7 +963,8 @@ void main() {
       expect(
         job('test'),
         contains('flutter build web --release'),
-        reason: 'dart2js rejects types the analyzer accepts; that error must '
+        reason:
+            'dart2js rejects types the analyzer accepts; that error must '
             'fail the PR, not the post-merge deploy.',
       );
       expect(job('build_web'), contains('flutter build web --release'));
@@ -911,14 +980,15 @@ void main() {
 
   group('security', () {
     test('the workflow token is read-only by default', () {
-      final permissions = workflow.split('\npermissions:\n')[1].split(
-            RegExp(r'^[A-Za-z]', multiLine: true),
-          )[0];
+      final permissions = workflow
+          .split('\npermissions:\n')[1]
+          .split(RegExp(r'^[A-Za-z]', multiLine: true))[0];
       expect(permissions, contains('contents: read'));
       expect(
         workflow,
         isNot(contains('pages: write')),
-        reason: 'peaceiris/actions-gh-pages pushes a branch; it never uses the '
+        reason:
+            'peaceiris/actions-gh-pages pushes a branch; it never uses the '
             'Pages API.',
       );
       expect(workflow, isNot(contains('id-token: write')));
@@ -959,16 +1029,21 @@ void main() {
       expect(
         workflow,
         isNot(contains("echo '\${{ secrets.")),
-        reason: 'A secret interpolated into `run:` is rendered into the script '
+        reason:
+            'A secret interpolated into `run:` is rendered into the script '
             'and breaks on quotes.',
       );
       expect(workflow, isNot(contains('echo "\${{ secrets.')));
       expect(workflow, contains(r'$UPLOAD_KEYSTORE'));
-      expect(workflow, contains('UPLOAD_KEYSTORE: \${{ secrets.UPLOAD_KEYSTORE }}'));
+      expect(
+        workflow,
+        contains('UPLOAD_KEYSTORE: \${{ secrets.UPLOAD_KEYSTORE }}'),
+      );
       // The google-services secret is forwarded as a composite-action input,
       // where it is read from the environment (`$GS_JSON`).
-      final setupAction =
-          File('.github/actions/android-setup/action.yml').readAsStringSync();
+      final setupAction = File(
+        '.github/actions/android-setup/action.yml',
+      ).readAsStringSync();
       expect(setupAction, contains(r'$GS_JSON'));
       // action.yml is itself a template — every `${{ … }}` in it is evaluated,
       // including inside `description:`. A `secrets.` reference there fails the
@@ -1011,10 +1086,9 @@ void main() {
       );
       expect(
         job('release'),
-        contains(
-          "github.event.head_commit.committer.name != 'GitHub Actions'",
-        ),
-        reason: 'The loop guard must key on the committer identity, not on a '
+        contains("github.event.head_commit.committer.name != 'GitHub Actions'"),
+        reason:
+            'The loop guard must key on the committer identity, not on a '
             'case-insensitive message match.',
       );
     });
