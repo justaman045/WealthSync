@@ -85,6 +85,22 @@ void main() {
     return buffer.join('\n');
   }
 
+  /// The job-level `if:` expression of one job.
+  ///
+  /// The job's own gate is indented by four spaces; a step-level `if:` is
+  /// indented deeper, so the indentation separates the two. Matching the
+  /// whole job body instead would let a step's condition stand in for the
+  /// job's gate — which is how a disabled E2E job could look enabled.
+  String jobIf(String name) {
+    final line = job(name)
+        .split('\n')
+        .firstWhere(
+          (line) => line.startsWith('    if: '),
+          orElse: () => '',
+        );
+    return line;
+  }
+
   setUpAll(() {
     expect(workflowFile.existsSync(), isTrue);
     workflow = workflowFile.readAsStringSync();
@@ -220,9 +236,45 @@ void main() {
       expect(
         build,
         contains('needs.integration_test.result == \'success\''),
-        reason: 'An opted-in E2E run must be able to block the release.',
+        reason: 'The E2E suite must be able to block the release.',
       );
-      expect(build, contains('needs.integration_test.result == \'skipped\''));
+      expect(
+        build,
+        isNot(contains('needs.integration_test.result == \'skipped\'')),
+        reason:
+            'A skipped E2E run must NOT count as a pass. The job runs on every '
+            'master push, so "skipped" can only mean it never ran — and a '
+            'release that never ran the suite is exactly what the gate '
+            'exists to prevent.',
+      );
+    });
+
+    test('no publishing job can run without a green E2E run', () {
+      // The gate lives in three places on purpose: `build` produces the
+      // artifact, `release` publishes it, `build_web` deploys the web build.
+      // Each one has to be independently strict — a single lax one is enough
+      // to publish an untested build.
+      for (final name in ['build', 'release', 'build_web']) {
+        final gate = jobIf(name);
+        expect(
+          gate,
+          contains("needs.integration_test.result == 'success'"),
+          reason:
+              '$name must require a SUCCESSFUL E2E run. It used to accept '
+              '"skipped" as well, which is how a release published with no '
+              'end-to-end coverage at all.',
+        );
+        expect(
+          gate,
+          isNot(contains("needs.integration_test.result == 'skipped'")),
+          reason: '$name must not treat a skipped E2E run as a pass.',
+        );
+        expect(
+          job(name),
+          contains('integration_test'),
+          reason: '$name must list the E2E job in its needs.',
+        );
+      }
     });
 
     test('the nightly schedule never publishes', () {
@@ -285,8 +337,12 @@ void main() {
 
     test('a master push gates the release on a critical E2E subset', () {
       final integration = job('integration_test');
+      // The JOB-LEVEL gate, not the whole job body: the `E2E_FILES` env
+      // expression also mentions `github.event_name == 'push'`, so a
+      // whole-body check was satisfied even while the job itself was
+      // dispatch-only — the exact false-green this test exists to prevent.
       expect(
-        integration,
+        jobIf('integration_test'),
         contains("github.event_name == 'push'"),
         reason:
             'Every master push must be driven end-to-end before its APK '
@@ -367,10 +423,10 @@ void main() {
 
     test('integration job must not be permanently disabled', () {
       final integration = job('integration_test');
-      // The E2E suite is opt-in: it runs on an explicit `workflow_dispatch`
-      // with the `run_integration_tests` input turned on. It is NOT hard-disabled
-      // any more — `if: ${{ false }}` meant the dispatch input could never
-      // start it, so the suite had never run in CI at all.
+      // The E2E suite is the release gate. It used to be opt-in: it ran only
+      // on an explicit `workflow_dispatch` with the `run_integration_tests`
+      // input turned on, and the publish jobs accepted a SKIPPED run. A
+      // release could therefore publish having never been driven end-to-end.
       //
       // The old guard looked for the literal "false &&", a pattern the
       // workflow never used: the job was switched off with `if: ${{ false }}`.
@@ -404,14 +460,18 @@ void main() {
 
       final disabled = disables == 1;
       if (disabled) {
-        // Disabled: the publish gate has to tolerate the skipped run.
-        expect(
-          job('build'),
-          contains("needs.integration_test.result == 'skipped'"),
-          reason:
-              'a deliberately disabled E2E suite must leave the release gate '
-              'open — otherwise every release is blocked',
-        );
+        // Disabled: the publish gate must NOT open up for it. A deliberately
+        // disabled E2E suite blocks the release rather than waving it
+        // through — that is the fail-closed half of the gate.
+        for (final name in ['build', 'release', 'build_web']) {
+          expect(
+            jobIf(name),
+            isNot(contains("needs.integration_test.result == 'skipped'")),
+            reason:
+                'a deliberately disabled E2E suite must block the release, '
+                'not open the gate for it',
+          );
+        }
       } else {
         // Enabled: the suite is a real gate and must be able to block.
         expect(
@@ -424,30 +484,58 @@ void main() {
       }
     });
 
-    test('the integration job runs on an explicit dispatch, not on every push', () {
+    test('the integration job runs on every push, not on an opt-in', () {
       final integration = job('integration_test');
+      final gate = jobIf('integration_test');
+
       expect(
-        integration,
-        contains('github.event_name == \'workflow_dispatch\''),
+        gate,
+        contains("github.event_name == 'push'"),
         reason:
-            'The E2E suite must be opt-in via workflow_dispatch. Running it on '
-            'every master push would gate a release on a multi-hour job.',
+            'The E2E suite is the release gate, so it must run on every '
+            'master push without anybody opting in. It was dispatch-only '
+            'while the publish jobs accepted a SKIPPED run — which meant a '
+            'release could publish having never been driven end-to-end.',
       );
       expect(
-        integration,
+        gate,
         contains('inputs.run_integration_tests == true'),
         reason:
-            'The dispatch input must actually start the job — the `run_integration_tests` '
-            'input existed while the job was hard-disabled, so it never did anything.',
+            'The dispatch input must still be able to start the FULL suite on '
+            'demand (a push only runs the release-critical subset).',
       );
-      // The release gate has to tolerate the skipped run: the job is skipped on
-      // every event except an explicit dispatch.
+      expect(
+        integration,
+        isNot(contains("github.event_name == 'pull_request'")),
+        reason:
+            'The suite wipes the shared test accounts, and a pull request '
+            'from a fork has no access to the credentials.',
+      );
+
+      // The dispatch input must default to ON: the whole point is that the
+      // suite runs by default, not only when an operator remembers to tick
+      // a checkbox.
+      final onBlock = workflow.split('\non:\n')[1].split('\njobs:\n')[0];
+      final inputStart = onBlock.indexOf('run_integration_tests:');
+      final inputEnd = onBlock.indexOf('deploy_firebase:');
+      expect(inputStart, isNonNegative, reason: 'the dispatch input is gone');
+      expect(inputEnd, greaterThan(inputStart));
+      expect(
+        onBlock.substring(inputStart, inputEnd),
+        contains('default: true'),
+        reason:
+            'The `run_integration_tests` input must default to ON — the suite '
+            'is the release gate and must not depend on a manual tick.',
+      );
+
+      // The release gate has to tolerate the skipped run: the job is skipped
+      // on every event except a push or an E2E-enabled dispatch.
       expect(
         job('build'),
-        contains("needs.integration_test.result == 'skipped'"),
+        contains("needs.integration_test.result == 'success'"),
         reason:
-            'The E2E job is skipped on normal pushes; the release gate must '
-            'tolerate that or every release is blocked.',
+            'The build must only proceed on a GREEN E2E run. It used to also '
+            'accept "skipped", which is what let a release publish untested.',
       );
     });
 
