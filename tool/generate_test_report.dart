@@ -15,10 +15,15 @@
 // that restart across runs never collide.
 //
 // --selected points at the scope manifest the E2E runner writes: the exact
-// list of files the run was supposed to cover. It matters because a master
-// push runs a SUBSET of integration_test/ — without the manifest the report
+// list of files the run was supposed to cover. It matters because the report
 // cannot tell "not selected for this run" from "selected but never executed",
 // and it used to guess wrong in the dangerous direction.
+//
+// --require-all turns "not selected for this run" into an ERROR. CI always
+// passes it: the release gate must cover EVERY integration test file, so a
+// partial suite can never produce a green report again. Without the flag the
+// out-of-scope files are only reported, which is the right behaviour for a
+// local subset run and the wrong one for a release gate.
 //
 // All arguments are optional; a report built with NO arguments produces a
 // "no data" note and exit code 0 (so CI artifacts are still uploaded on red
@@ -228,6 +233,7 @@ Future<ReportOutcome> buildReport({
   required String screenshotsDir,
   required String selectedPath,
   String integrationTestDir = 'integration_test',
+  bool requireAll = false,
 }) async {
   final errors = <String>[];
 
@@ -306,10 +312,26 @@ Future<ReportOutcome> buildReport({
     scopeIsExplicit = false;
   }
 
-  // Files that exist but were not part of this run. Reported, never failed.
+  // Files that exist but were not part of this run.
+  //
+  // With `requireAll` (the release-gate mode) an out-of-scope file is NOT a
+  // formality — it is an ERROR. The whole point of the flag is that the
+  // release gate must run EVERY integration file, so a subset run can never
+  // produce a green report again. That is the exact regression this tool
+  // exists to prevent: a subset made the other 22 files "not part of this
+  // run", which is a perfectly reasonable sentence and a perfectly
+  // unreasonable release.
   final outOfScope = scopeIsExplicit
       ? allSuiteFiles.where((f) => !expectedSuites.contains(f)).toList()
       : <String>[];
+  if (requireAll && outOfScope.isNotEmpty) {
+    errors.add(
+      'This run was required to cover EVERY integration test file, but '
+      '${outOfScope.length} file(s) were not part of its scope: '
+      '${outOfScope.join(', ')}. A partial suite cannot satisfy the '
+      'release gate.',
+    );
+  }
 
   // Files INSIDE the scope that produced no JSON reporter output (the
   // emulator died, the file was skipped, or the runner never got to it).
@@ -420,12 +442,21 @@ Future<ReportOutcome> buildReport({
           '${errors.map((e) => '<li>${_escapeHtml(e)}</li>').join('')}'
           '</ul></div>';
 
+  // The note has to match the verdict. When full coverage was REQUIRED, an
+  // out-of-scope file is an ERROR, so the note must not also say "they are
+  // not failures" — that would be the report arguing with itself.
   final scopeNote = outOfScope.isEmpty
       ? ''
-      : '<p class="empty">${outOfScope.length} file(s) in '
-          '<code>integration_test/</code> were <b>not part of this run</b> '
-          'and were therefore not executed — they are not failures: '
-          '${_escapeHtml(outOfScope.join(', '))}.</p>';
+      : requireAll
+          ? '<p class="empty" style="color:#b91c1c;font-style:normal">'
+              '<b>${outOfScope.length} file(s) in <code>integration_test/</code> '
+              'were NOT executed</b>, and this run was required to cover every '
+              'integration file. That is why this report is marked as having '
+              'problems: ${_escapeHtml(outOfScope.join(', '))}.</p>'
+          : '<p class="empty">${outOfScope.length} file(s) in '
+              '<code>integration_test/</code> were <b>not part of this run</b> '
+              'and were therefore not executed — they are not failures: '
+              '${_escapeHtml(outOfScope.join(', '))}.</p>';
 
   final buffer = StringBuffer()
     ..writeln('<!DOCTYPE html>')
@@ -548,12 +579,18 @@ Future<void> main(List<String> args) async {
   final screenshotsDir = argValue('--screenshots');
   final outPath = argValue('--out');
   final selectedPath = argValue('--selected');
+  // `--require-all` is the release-gate mode: this run MUST have covered every
+  // integration test file. A file that exists but was not in the scope is then
+  // an error, not a note. CI always passes it, so a subset run can never
+  // produce a green report again.
+  final requireAll = args.contains('--require-all');
 
   final outcome = await buildReport(
     unitPath: unitPath,
     integrationPath: integrationPath,
     screenshotsDir: screenshotsDir,
     selectedPath: selectedPath,
+    requireAll: requireAll,
   );
 
   final out = File(outPath.isEmpty ? 'build/report/report.html' : outPath);

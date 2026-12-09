@@ -69,6 +69,7 @@ void main() {
     String? scopePath,
     bool withUnit = true,
     String? unitPath,
+    bool requireAll = false,
   }) async {
     if (withUnit) {
       addPassingPart('unit');
@@ -89,6 +90,7 @@ void main() {
       selectedPath:
           scopePath ?? '${workDir.path}/selected_files.txt',
       integrationTestDir: '${workDir.path}/integration_test',
+      requireAll: requireAll,
     );
   }
 
@@ -367,6 +369,110 @@ void main() {
       expect(outcome.hasErrors, isFalse);
       expect(outcome.interrupted, 0);
       expect(outcome.passed, greaterThan(0));
+    });
+
+    group('require-all', () {
+      // The release gate is EVERY integration test file. The scope manifest
+      // made a subset run LOOK legitimate ("22 files were not part of this
+      // run"), which is how 22 of 26 files could go unexecuted on a push
+      // while the report called the run green.
+      //
+      // `--require-all` is the backstop: if a filter ever came back, the
+      // files it excluded become an ERROR and the job goes red instead of
+      // publishing a partial run.
+
+      test('an out-of-scope file is an ERROR, not a note', () async {
+        addTestFile('a_test.dart');
+        addTestFile('b_test.dart');
+        addTestFile('c_test.dart');
+        writeScope(['a_test.dart', 'b_test.dart']);
+        addPassingPart('a_test');
+        addPassingPart('b_test');
+
+        final outcome = await run(
+          scope: ['a_test.dart', 'b_test.dart'],
+          parts: ['a_test', 'b_test'],
+          requireAll: true,
+        );
+
+        expect(
+          outcome.errors,
+          isNotEmpty,
+          reason:
+              'A run that was required to cover every integration file but '
+              'left one out is not a green run — it is a partial one, and a '
+              'partial run cannot satisfy a release gate.',
+        );
+        expect(
+          report.exitCodeFor(outcome),
+          isNot(0),
+          reason: 'A partial run must fail the process, and so the job.',
+        );
+        expect(outcome.outOfScope, contains('c_test.dart'));
+      });
+
+      test('the report does not call an uncovered file "not a failure"', () async {
+        addTestFile('a_test.dart');
+        addTestFile('b_test.dart');
+        writeScope(['a_test.dart']);
+        addPassingPart('a_test');
+
+        final outcome = await run(
+          scope: ['a_test.dart'],
+          parts: ['a_test'],
+          requireAll: true,
+        );
+
+        expect(
+          outcome.html,
+          isNot(contains('they are not failures')),
+          reason:
+              'The note must not contradict the verdict. A file that was '
+              'required and did not run is an error, and the report must not '
+              'argue with itself.',
+        );
+        expect(outcome.html, contains('NOT executed'));
+      });
+
+      test('a full-coverage run is clean', () async {
+        addTestFile('a_test.dart');
+        addTestFile('b_test.dart');
+        writeScope(['a_test.dart', 'b_test.dart']);
+        addPassingPart('a_test');
+        addPassingPart('b_test');
+
+        final outcome = await run(
+          scope: ['a_test.dart', 'b_test.dart'],
+          parts: ['a_test', 'b_test'],
+          requireAll: true,
+        );
+
+        expect(
+          outcome.hasErrors,
+          isFalse,
+          reason: '${outcome.errors}',
+        );
+        expect(outcome.outOfScope, isEmpty);
+        expect(report.exitCodeFor(outcome), 0);
+      });
+
+      test('without the flag an out-of-scope file is only a note', () async {
+        // A local subset run is a legitimate thing to do — it is only a
+        // release-gate run that must be complete.
+        addTestFile('a_test.dart');
+        addTestFile('b_test.dart');
+        writeScope(['a_test.dart']);
+        addPassingPart('a_test');
+
+        final outcome = await run(
+          scope: ['a_test.dart'],
+          parts: ['a_test'],
+        );
+
+        expect(outcome.hasErrors, isFalse);
+        expect(outcome.outOfScope, contains('b_test.dart'));
+        expect(outcome.html, contains('not part of this run'));
+      });
     });
 
     test('a report with a problem exits non-zero, and a clean one exits 0',

@@ -17,18 +17,24 @@ on:
       - "pubspec.yaml"
   pull_request:
     branches: [master]
-  # Nightly end-to-end run against the live Firebase test accounts. It runs the
-  # same suite the manual dispatch does, but never builds or publishes a
-  # release (build/release/build_web all exclude `schedule`).
+  # Nightly end-to-end run against the live Firebase test accounts. It runs
+  # the same suite the master push does — every integration test file — but
+  # never builds or publishes a release (build/release/build_web all exclude
+  # `schedule`).
   #
-  # It stays DISABLED on purpose: the E2E job wipes the shared disposable test
-  # accounts before every file, so a nightly full-suite run would race a
-  # master-push run against the same accounts and turn one flaky wipe into a
-  # red release gate. The push path now runs the release-critical subset on
-  # EVERY push, and the full suite runs on demand (the dispatch input below
-  # defaults to ON).
-  # schedule:
-  #   - cron: "0 3 * * *"
+  # It is ENABLED on purpose. A master push already runs the whole suite, so
+  # the nightly's job is to re-validate master when nothing has changed: it
+  # catches emulator, Firebase and dependency drift that a push would not
+  # reveal until the next release-critical change.
+  #
+  # The account race is handled by the concurrency block below, not by
+  # keeping the trigger disabled: a `schedule` event's `github.ref` is the
+  # default branch (`refs/heads/master`), so a nightly run and a master-push
+  # run land in the SAME concurrency group and cannot overlap. The E2E job
+  # additionally carries its own account-scoped concurrency group, so even a
+  # dispatch on another ref cannot wipe the shared accounts underneath a run.
+  schedule:
+    - cron: "0 3 * * *"
   workflow_dispatch:
     inputs:
       run_integration_tests:
@@ -55,6 +61,18 @@ permissions:
 
 # Superseded PR runs are pointless; superseded master runs are not — cancelling
 # one mid-release could leave a tag without its version commit.
+#
+# The group is keyed on the REF, and a `schedule` event's ref is the default
+# branch (`refs/heads/master`). So a nightly run and a master-push run land in
+# the SAME group: they are serialised, never concurrent. That is what makes it
+# safe to have both enabled — the E2E suite wipes the shared disposable test
+# accounts before every file, so two overlapping runs would wipe each other's
+# data mid-test and turn one flaky wipe into a red release gate.
+#
+# `cancel-in-progress` is false for master on purpose: a run that is already
+# publishing a release must be allowed to finish, or a tag can be left without
+# its version commit. The cost is that a push waits for the run in front of
+# it — with the full 26-file suite that is ~3h45m per run.
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
@@ -171,6 +189,47 @@ jobs:
         run: bash tool/rules_tests/run.sh
 
   # ------------------------------------------------------------
+  # MUTATION CHECK (proves the unit suite is not vacuous)
+  # ------------------------------------------------------------
+  # A test that passes with the behaviour broken certifies nothing. This job
+  # breaks one behaviour at a time and proves the test that pins it fails —
+  # 59 mutations, ~7-10 minutes. It is the only check in the pipeline that
+  # audits the test suite itself rather than the app.
+  #
+  # It used to be a local-only script that nobody could forget to run, so
+  # the guarantee existed only in the operating manual. It is a real gate now:
+  # a test that stopped pinning its behaviour blocks the release, exactly as
+  # a failing test does.
+  #
+  # A mutation whose source pattern no longer matches prints SKIP and does
+  # NOT fail the job — a refactor must not be able to red the pipeline. Only
+  # a VACUOUS result (the test still passed with the behaviour broken) is a
+  # failure.
+  mutation_check:
+    name: Mutation check (tests are not vacuous)
+    runs-on: ubuntu-latest
+    needs: test
+    if: ${{ !cancelled() }}
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v7
+
+      - name: Setup Flutter SDK
+        uses: subosito/flutter-action@v2
+        with:
+          flutter-version: ${{ env.FLUTTER_VERSION }}
+          cache: true
+
+      - name: Install dependencies
+        run: flutter pub get
+
+      - name: Run mutation checks
+        run: bash tool/mutation_check.sh
+
+  # ------------------------------------------------------------
   # MANUAL FIREBASE DEPLOY (rules / indexes / storage)
   # ------------------------------------------------------------
   # `firebase deploy` is the only thing that can change production security
@@ -246,14 +305,15 @@ jobs:
   # E2E INTEGRATION TESTS (the release gate)
   # ------------------------------------------------------------
   # These mutate the shared test accounts (create transactions, recurring
-  # payments, etc.), so they never run on PRs. Two modes:
+  # payments, etc.), so they never run on PRs.
   #
-  #   * master push  -> the four session/data-loss-critical files only
-  #                     (settings, full backup, data management, transaction
-  #                     management). This is the release gate: `build`,
-  #                     `release` and `build_web` wait on it, so an APK can
-  #                     no longer publish having never been driven end-to-end.
-  #   * dispatch     -> the whole suite (26 files), for a full re-validation.
+  # EVERY integration test file runs, on EVERY master push and on EVERY
+  # nightly schedule — there is no subset and no opt-in. The push path used
+  # to select four "release-critical" files and leave the other 22 to a
+  # manual dispatch; that meant 22 of 26 files never ran on a push, and a
+  # regression in any of them could reach a release. The suite takes ~3h45m
+  # under CI's software renderer, and that is the price of the gate being
+  # real.
   #
   # A skipped run NO LONGER lets `build`/`release` proceed: the publish jobs
   # require `needs.integration_test.result == 'success'` and nothing else.
@@ -267,18 +327,27 @@ jobs:
     name: Integration tests (emulator)
     runs-on: ubuntu-latest
     needs: test
-    # Runs on EVERY master push — the release gate is not opt-in any more.
-    # A manual dispatch additionally runs the FULL suite when its
-    # `run_integration_tests` input is on (it now defaults to ON).
-    #
-    # The push path runs the release-critical subset (E2E_FILES below) rather
-    # than all 26 files: the subset takes ~35 min, the full suite hours, and
-    # the four files it selects are the session/data-loss-critical ones.
+    # Runs on EVERY master push and on EVERY nightly schedule — the release
+    # gate is not opt-in any more, and it is not a subset any more.
     #
     # PRs are excluded on purpose: the suite wipes the shared test accounts,
     # and a pull request from a fork has no access to the credentials.
-    if: ${{ github.event_name == 'push' || (github.event_name == 'workflow_dispatch' && inputs.run_integration_tests == true) }}
-    timeout-minutes: 360
+    if: ${{ github.event_name == 'push' || github.event_name == 'schedule' || (github.event_name == 'workflow_dispatch' && inputs.run_integration_tests == true) }}
+    # The workflow-level concurrency group already serialises a schedule run
+    # against a push run (both use `refs/heads/master`). This job-level group
+    # is the account-scoped backstop: the suite wipes the shared disposable
+    # accounts before every file, so two overlapping E2E runs would wipe each
+    # other's data mid-test. It also covers a dispatch on a DIFFERENT ref,
+    # which sits in a different workflow-level group.
+    concurrency:
+      group: e2e-shared-test-accounts
+      cancel-in-progress: false
+    # The full 26-file suite measured 3h44m on CI's software renderer
+    # (dispatch run 47962421328). 360 minutes left barely two hours of
+    # headroom, and a loaded runner or a slower file would blow it — and a
+    # timed-out job is a RED job, which would block every release for a
+    # reason that is not a defect. 480 minutes gives real margin.
+    timeout-minutes: 480
     permissions:
       contents: read
     steps:
@@ -394,11 +463,16 @@ jobs:
           # against the Pro account — an implicit wipe once destroyed 791 live
           # transactions. These accounts are disposable, so CI opts in.
           E2E_ALLOW_WIPE: "true"
-          # Master pushes run the release-critical subset; a dispatch leaves
-          # this empty so the runner executes the whole suite. The runner
-          # validates every name and fails on a typo rather than running zero
-          # files and reporting a false green.
-          E2E_FILES: ${{ github.event_name == 'push' && 'settings_test.dart full_backup_test.dart data_management_test.dart transaction_management_test.dart' || '' }}
+          # NO `E2E_FILES` filter. The release gate runs EVERY integration test
+          # file, so the runner's default (`ls integration_test/*_test.dart`)
+          # is exactly what is wanted. A filter here would silently narrow the
+          # gate to a handful of files while the report still called the run
+          # green — which is the false green that was fixed once already.
+          #
+          # The runner still honours E2E_FILES for a LOCAL subset run; it is
+          # simply never set by CI. The report's `--require-all` flag is the
+          # backstop: if a filter ever came back, the 22 uncovered files would
+          # fail the report and the job would go red instead of publishing.
 
       - name: Download unit test report
         if: always()
@@ -414,9 +488,14 @@ jobs:
       # INTERRUPTED rows were counted by nothing, so the report still exited 0
       # and the release published. The generator now fails when a file INSIDE
       # the scope produced no result, and this step's exit code fails the job.
+      #
+      # `--require-all` closes the other half: this run MUST have covered every
+      # integration test file. A file that exists but was not in the scope is
+      # then an ERROR, so a partial suite can never produce a green report —
+      # the release gate is the full suite, and the report enforces it.
       - name: Generate combined test report
         if: always()
-        run: dart run tool/generate_test_report.dart --unit=build/report/unit.json --integration="$(ls build/report/parts/*.json 2>/dev/null | paste -sd,)" --selected=build/report/selected_files.txt --screenshots=build/report/screenshots --out=build/report/report.html
+        run: dart run tool/generate_test_report.dart --unit=build/report/unit.json --integration="$(ls build/report/parts/*.json 2>/dev/null | paste -sd,)" --selected=build/report/selected_files.txt --require-all --screenshots=build/report/screenshots --out=build/report/report.html
 
       - name: Upload integration test report
         if: always()
@@ -433,16 +512,17 @@ jobs:
   # not bump versions, create releases, or deploy Pages — and their detached-HEAD
   # checkout makes the release commit fail outright.
   #
-  # Gated on the unit suite, the rules tests, AND the E2E suite. The E2E job
-  # runs on every master push, and a SKIPPED run does NOT open the gate: the
-  # build may only proceed on a GREEN end-to-end run. A skipped run can only
-  # mean the suite never ran, and a release that never ran the suite is
-  # exactly what this gate exists to prevent.
+  # Gated on the unit suite, the rules tests, the mutation check AND the E2E
+  # suite. The E2E job runs every integration test file on every master push,
+  # and a SKIPPED run does NOT open the gate: the build may only proceed on a
+  # GREEN end-to-end run. A skipped run can only mean the suite never ran, and
+  # a release that never ran the suite is exactly what this gate exists to
+  # prevent.
   build:
     name: Build release artifacts
     runs-on: ubuntu-latest
-    needs: [test, rules, integration_test]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && github.event_name != 'schedule' && needs.test.result == 'success' && needs.rules.result == 'success' && needs.integration_test.result == 'success' }}
+    needs: [test, rules, mutation_check, integration_test]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && github.event_name != 'schedule' && needs.test.result == 'success' && needs.rules.result == 'success' && needs.mutation_check.result == 'success' && needs.integration_test.result == 'success' }}
     timeout-minutes: 60
     permissions:
       # Read-only: this job no longer commits the version bump. The version is
@@ -646,16 +726,21 @@ jobs:
           script: bash tool/smoke_release_apk.sh build/app/outputs/flutter-apk/app-release.apk
 
   # ------------------------------------------------------------
-  # PUBLISH RELEASE (only after the E2E suite and the smoke test passed)
+  # PUBLISH RELEASE (only after EVERY test suite passed)
   # ------------------------------------------------------------
   # The E2E result is repeated here (it is already a transitive dependency
   # through `build`) so the publish gate is visible in ONE place: a release
   # exists only if the end-to-end suite was GREEN on this exact commit.
+  #
+  # `test` and `rules` are listed explicitly for the same reason. They are
+  # already transitive dependencies through `build`, but a publish gate that
+  # depends on a chain of `needs:` edges is one refactor away from losing
+  # them — and the whole point of this gate is that it cannot be lost.
   release:
     name: Publish GitHub release
     runs-on: ubuntu-latest
-    needs: [build, android_smoke, integration_test]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && github.event_name != 'schedule' && needs.build.result == 'success' && needs.android_smoke.result == 'success' && needs.integration_test.result == 'success' }}
+    needs: [test, rules, mutation_check, build, android_smoke, integration_test]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && github.event_name != 'schedule' && needs.test.result == 'success' && needs.rules.result == 'success' && needs.mutation_check.result == 'success' && needs.build.result == 'success' && needs.android_smoke.result == 'success' && needs.integration_test.result == 'success' }}
     timeout-minutes: 15
     permissions:
       contents: write
@@ -782,13 +867,20 @@ jobs:
   # WEB BUILD & DEPLOY to GitHub Pages
   # ------------------------------------------------------------
   # Pages deployment is master-push/manual only — never from pull requests or
-  # the nightly E2E schedule. Gated on the unit suite AND the E2E suite, same
-  # as the Android build: a skipped E2E run does not open the gate.
+  # the nightly E2E schedule. Gated on the unit suite, the RULES tests AND
+  # the E2E suite, same as the Android build: a skipped run does not open the
+  # gate.
+  #
+  # The rules tests were missing from this job's needs. The web app talks to
+  # the same Firestore project as the Android app, so a rules regression is
+  # just as much a web regression — the emulator suite is what proves the
+  # rules actually enforce owner isolation. A web deploy that skipped them
+  # could ship against rules nobody had validated.
   build_web:
     name: Build & deploy web
     runs-on: ubuntu-latest
-    needs: [test, integration_test]
-    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && github.event_name != 'schedule' && needs.test.result == 'success' && needs.integration_test.result == 'success' }}
+    needs: [test, rules, mutation_check, integration_test]
+    if: ${{ !cancelled() && github.ref == 'refs/heads/master' && github.event_name != 'pull_request' && github.event_name != 'schedule' && needs.test.result == 'success' && needs.rules.result == 'success' && needs.mutation_check.result == 'success' && needs.integration_test.result == 'success' }}
     timeout-minutes: 30
     permissions:
       # gh-pages is a branch: pushing it needs contents: write. The Pages API

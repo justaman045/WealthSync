@@ -2,8 +2,14 @@
 # Mutation check: break one behaviour at a time and confirm the test that
 # pins it fails. A test that passes with the behaviour broken is vacuous.
 set -u
+# The repository root is derived from this script's own location, so the
+# check runs the same whether it is invoked from the developer's checkout or
+# from CI's runner workspace (`/home/runner/work/<repo>/<repo>`).
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$REPO_ROOT" || exit 1
+# Flutter is already on PATH in CI (the setup action installs it); this only
+# helps a local shell where it is not.
 export PATH="$HOME/.sdks/flutter/bin:$PATH"
-cd /home/athena/Development/WealthSync || exit 1
 
 PASS=0
 FAIL=0
@@ -11,6 +17,10 @@ FAIL=0
 # Every mutated file is restored from a backup, even if the run is
 # interrupted — a half-mutated working tree is worse than no check at all.
 BACKUPS=()
+
+# The backup directory must EXIST — `mktemp` does not create it, and a
+# missing directory made every mutation fail before it started.
+BACKUP_DIR="$(mktemp -d "${TMPDIR:-/tmp}/ws-mutation.XXXXXX")" || exit 1
 
 restore_all() {
   local i
@@ -24,7 +34,7 @@ trap restore_all EXIT INT TERM
 mutate() {
   local label="$1" file="$2" from="$3" to="$4" test_file="$5"
   local backup
-  backup="$(mktemp /tmp/opencode/mut.XXXXXX)"
+  backup="$(mktemp "$BACKUP_DIR/mut.XXXXXX")"
   cp "$file" "$backup"
   BACKUPS+=("$file::$backup")
 

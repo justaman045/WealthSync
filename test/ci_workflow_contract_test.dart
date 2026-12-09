@@ -85,6 +85,29 @@ void main() {
     return buffer.join('\n');
   }
 
+  /// The body of one job with COMMENT LINES removed.
+  ///
+  /// A source-grep assertion is satisfied by a comment that merely MENTIONS
+  /// the thing. That is not a theoretical concern: the `--require-all`
+  /// assertion stayed green while the flag was removed from the run command,
+  /// because the comment above the step still said `--require-all`. A
+  /// mutation check caught it — which is exactly what a mutation check is
+  /// for.
+  ///
+  /// Structural assertions must run against the CODE. Every assertion about
+  /// what the workflow DOES uses this; assertions about what it SAYS use the
+  /// raw text.
+  String codeOf(String name) => job(name)
+      .split('\n')
+      .where((line) => !line.trimLeft().startsWith('#'))
+      .join('\n');
+
+  /// The whole workflow with COMMENT LINES removed.
+  String workflowCode() => workflow
+      .split('\n')
+      .where((line) => !line.trimLeft().startsWith('#'))
+      .join('\n');
+
   /// The job-level `if:` expression of one job.
   ///
   /// The job's own gate is indented by four spaces; a step-level `if:` is
@@ -117,6 +140,7 @@ void main() {
         containsAll(<String>[
           'test',
           'rules',
+          'mutation_check',
           'integration_test',
           'deploy_firebase',
           'build',
@@ -125,6 +149,52 @@ void main() {
           'build_web',
         ]),
       );
+    });
+
+    test('the mutation check is a CI gate, not a local-only ritual', () {
+      // The mutation check is the only step that audits the TEST SUITE rather
+      // than the app: it breaks one behaviour at a time and proves the test
+      // that pins it fails. It was a local script nobody could forget to run,
+      // so the guarantee lived only in the operating manual.
+      final mutation = job('mutation_check');
+      expect(
+        mutation,
+        isNotEmpty,
+        reason: 'the mutation_check job must exist',
+      );
+      expect(
+        codeOf('mutation_check'),
+        contains('bash tool/mutation_check.sh'),
+        reason: 'the mutation check must actually run in CI.',
+      );
+      expect(
+        jobIf('mutation_check'),
+        isNot(contains("github.event_name == 'pull_request'")),
+        reason:
+            'The mutation check must not be excluded from pull requests — a PR '
+            'that weakens a test is caught before the merge, not after it.',
+      );
+      expect(
+        codeOf('mutation_check'),
+        contains('timeout-minutes:'),
+        reason: 'the mutation check needs a bounded timeout.',
+      );
+
+      // It has to be able to BLOCK a release, or it is just another report.
+      for (final name in ['build', 'release', 'build_web']) {
+        expect(
+          jobIf(name),
+          contains("needs.mutation_check.result == 'success'"),
+          reason:
+              '$name must require a green mutation check. A vacuous test is a '
+              'broken test, and it must block a release like any other.',
+        );
+        expect(
+          job(name),
+          contains('mutation_check'),
+          reason: '$name must list the mutation check in its needs.',
+        );
+      }
     });
 
     test('the release only publishes after the APK smoke test passed', () {
@@ -277,25 +347,96 @@ void main() {
       }
     });
 
-    test('the nightly schedule never publishes', () {
-      // The schedule trigger is currently DISABLED on purpose (the block is
-      // commented out — "ci: disable nightly schedule until e2e stable": it
-      // needs live Firebase test accounts and emulator time). The old guard
-      // grepped the whole file for `cron:`, which matched the COMMENT that
-      // documents the disabled block, so the test stayed green while no
-      // nightly run existed at all.
-      //
-      // The trigger is now detected structurally, and the publish guards are
-      // asserted either way: they must be in place BEFORE the schedule is
-      // re-enabled, so the nightly run can never publish.
-      final scheduled = hasActiveScheduleTrigger(workflow);
-      if (scheduled) {
+    test('every publishing job also requires the unit and rules suites', () {
+      // The E2E gate was strict everywhere, but the RULES gate was not: the
+      // web deploy listed only `test` and `integration_test` in its needs.
+      // The web app talks to the same Firestore project as the Android app,
+      // so a rules regression is just as much a web regression — and the
+      // emulator rules suite is what proves the rules actually enforce owner
+      // isolation. A web deploy that skipped it could ship against rules
+      // nobody had validated.
+      for (final name in ['build', 'release', 'build_web']) {
+        final gate = jobIf(name);
         expect(
-          RegExp(r'^\s*-\s*cron:', multiLine: true).hasMatch(workflow),
-          isTrue,
-          reason: 'an active schedule trigger must carry a cron expression',
+          gate,
+          contains("needs.test.result == 'success'"),
+          reason: '$name must require a green unit/widget suite.',
+        );
+        expect(
+          gate,
+          contains("needs.rules.result == 'success'"),
+          reason:
+              '$name must require the Firestore/Storage rules suite. The web '
+              'deploy did not, so rules could break without blocking a '
+              'deploy.',
+        );
+        expect(
+          gate,
+          isNot(contains("needs.rules.result == 'skipped'")),
+          reason: '$name must not treat a skipped rules suite as a pass.',
+        );
+        expect(
+          job(name),
+          contains('rules'),
+          reason: '$name must list the rules job in its needs.',
         );
       }
+    });
+
+    test('no publishing job can run on a skipped suite', () {
+      // Every suite that gates a publish must fail closed. A 'skipped'
+      // result means the suite never ran, and a release that never ran a
+      // suite is exactly what these gates exist to prevent.
+      for (final name in ['build', 'release', 'build_web']) {
+        final gate = jobIf(name);
+        for (final suite in [
+          'test',
+          'rules',
+          'mutation_check',
+          'integration_test',
+        ]) {
+          expect(
+            gate,
+            contains("needs.$suite.result == 'success'"),
+            reason: '$name must require $suite to have SUCCEEDED.',
+          );
+          expect(
+            gate,
+            isNot(contains("needs.$suite.result == 'skipped'")),
+            reason:
+                '$name must not treat a skipped $suite run as a pass. A '
+                'skipped result means the suite never ran.',
+          );
+        }
+      }
+    });
+
+    test('the nightly schedule is ENABLED and never publishes', () {
+      // The schedule trigger used to be DISABLED (the block was commented
+      // out). The old guard grepped the whole file for `cron:`, which matched
+      // the COMMENT that documents the disabled block, so the test stayed
+      // green while no nightly run existed at all.
+      //
+      // It is now detected structurally and it is REQUIRED: the whole point
+      // is that every step runs by default, not only when a human remembers
+      // to press a dispatch button. A disabled nightly means the suite only
+      // runs when somebody pushes — and a push is not a schedule.
+      expect(
+        hasActiveScheduleTrigger(workflow),
+        isTrue,
+        reason:
+            'The nightly schedule must be an ACTIVE trigger. It was disabled, '
+            'which left the full suite reachable only through a manual '
+            'dispatch.',
+      );
+      expect(
+        RegExp(r'^\s*-\s*cron:', multiLine: true).hasMatch(workflowCode()),
+        isTrue,
+        reason: 'an active schedule trigger must carry a cron expression',
+      );
+
+      // The nightly must still never publish. It re-validates master; it
+      // does not ship anything.
       for (final publishJob in ['build', 'release', 'build_web']) {
         expect(
           job(publishJob),
@@ -305,21 +446,52 @@ void main() {
       }
     });
 
-    test('a disabled nightly schedule stays documented', () {
-      // A disabled trigger must keep its documented form, so the intent
-      // ("re-enable once E2E is stable") is not lost and the guard above
-      // cannot silently drift into checking nothing at all.
-      if (hasActiveScheduleTrigger(workflow)) return;
-      final onBlock = workflow.split('\non:\n')[1].split('\njobs:\n')[0];
+    test('a nightly run cannot race a push run over the shared accounts', () {
+      // The E2E suite wipes the shared disposable accounts before every file.
+      // Two overlapping runs would wipe each other's data mid-test, which
+      // turns one flaky wipe into a red release gate — the reason the nightly
+      // used to be left disabled.
+      //
+      // The fix is concurrency, not a disabled trigger. A `schedule` event's
+      // `github.ref` is the default branch (`refs/heads/master`), so the
+      // nightly lands in the SAME workflow-level concurrency group as a
+      // master push and the two are serialised.
       expect(
-        onBlock,
-        contains('# schedule:'),
-        reason: 'the disabled nightly trigger must stay visible as a comment',
+        workflowCode(),
+        contains('group: \${{ github.workflow }}-\${{ github.ref }}'),
+        reason:
+            'The concurrency group must be keyed on the ref. A schedule event '
+            'uses the default branch, so keying on the ref puts the nightly '
+            'and a push in the same group and serialises them.',
       );
       expect(
-        onBlock,
-        contains('#   - cron:'),
-        reason: 'the disabled nightly trigger must keep its cron expression',
+        workflowCode(),
+        contains(
+          'cancel-in-progress: \${{ github.event_name == \'pull_request\' }}',
+        ),
+        reason:
+            'Master runs must not be cancelled — a run that is already '
+            'publishing a release has to be allowed to finish, or a tag can '
+            'be left without its version commit.',
+      );
+
+      // And the E2E job itself carries an account-scoped backstop, which also
+      // covers a dispatch on a ref other than master.
+      final integrationCode = codeOf('integration_test');
+      expect(
+        integrationCode,
+        contains('group: e2e-shared-test-accounts'),
+        reason:
+            'The E2E job must have its own concurrency group keyed to the '
+            'shared accounts, so two E2E runs can never overlap however they '
+            'were triggered.',
+      );
+      expect(
+        integrationCode,
+        contains('cancel-in-progress: false'),
+        reason:
+            'The account-scoped group must never cancel a running E2E job — '
+            'that would abort a suite mid-wipe.',
       );
     });
 
@@ -335,8 +507,7 @@ void main() {
       expect(File('tool/run_integration_tests.sh').existsSync(), isTrue);
     });
 
-    test('a master push gates the release on a critical E2E subset', () {
-      final integration = job('integration_test');
+    test('a master push gates the release on the FULL E2E suite', () {
       // The JOB-LEVEL gate, not the whole job body: the `E2E_FILES` env
       // expression also mentions `github.event_name == 'push'`, so a
       // whole-body check was satisfied even while the job itself was
@@ -348,30 +519,88 @@ void main() {
             'Every master push must be driven end-to-end before its APK '
             'can publish; a nightly-only suite lets a release ship untested.',
       );
-      expect(integration, contains('E2E_FILES'));
-      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
       expect(
-        runner,
-        contains('E2E_FILES'),
-        reason: 'The workflow filter is inert unless the runner honours it.',
-      );
-      expect(
-        runner,
-        contains('names a missing test file'),
+        jobIf('integration_test'),
+        contains("github.event_name == 'schedule'"),
         reason:
-            'A typo in E2E_FILES must fail the job, not run zero files and '
-            'report a false green.',
+            'The nightly schedule must run the suite too. It used to be '
+            'commented out, which meant the only way to run the full suite '
+            'was for a human to press the dispatch button.',
       );
-      // Every file named by the release gate must exist, or the gate fails
-      // open on the first push that touches it.
-      for (final name in <String>[
-        'settings_test.dart',
-        'full_backup_test.dart',
-        'data_management_test.dart',
-        'transaction_management_test.dart',
-      ]) {
-        expect(integration, contains(name));
-        expect(File('integration_test/$name').existsSync(), isTrue);
+
+      // THE FULL SUITE, EVERY TIME.
+      //
+      // The push path used to select four "release-critical" files and leave
+      // the other 22 to a manual dispatch. That is 22 of 26 files never run
+      // on a push — a regression in any of them could reach a release, and
+      // the report called the run green while saying the other 22 were "not
+      // part of this run".
+      //
+      // The filter must be GONE from CI. It is still honoured by the runner
+      // for a local subset run, so its absence here is the thing that matters.
+      expect(
+        codeOf('integration_test'),
+        isNot(contains('E2E_FILES:')),
+        reason:
+            'CI must not narrow the E2E suite to a subset. The release gate '
+            'is EVERY integration test file; a filter here means 22 files '
+            'never run on a push.',
+      );
+      expect(
+        codeOf('integration_test'),
+        isNot(contains('settings_test.dart')),
+        reason:
+            'No hard-coded subset may creep back into the workflow. Every '
+            'file in integration_test/ is part of the gate.',
+      );
+
+      // The report is the backstop: if a filter ever came back, the files it
+      // excluded would fail the report and the job would go red instead of
+      // publishing a partial run.
+      //
+      // Asserted against the CODE, not the raw text: the comment above the
+      // step names `--require-all`, so a plain `contains` stays green even
+      // when the flag is gone from the command.
+      final reportStep = codeOf('integration_test')
+          .split('\n')
+          .firstWhere(
+            (line) => line.contains('dart run tool/generate_test_report.dart'),
+            orElse: () => '',
+          );
+      expect(
+        reportStep,
+        isNotEmpty,
+        reason: 'the report generation step must exist',
+      );
+      expect(
+        reportStep,
+        contains('--require-all'),
+        reason:
+            'The report step must pass --require-all, so an out-of-scope file '
+            'is an ERROR rather than a note. Without it a subset run produces '
+            'a perfectly green report.',
+      );
+
+      // Every file in the suite must actually exist — a missing file would
+      // silently shrink the gate.
+      final suiteFiles = Directory('integration_test')
+          .listSync()
+          .whereType<File>()
+          .where((f) => f.path.endsWith('_test.dart'))
+          .map((f) => f.uri.pathSegments.last)
+          .toList()
+        ..sort();
+      expect(
+        suiteFiles,
+        isNotEmpty,
+        reason: 'the integration suite must not be empty',
+      );
+      for (final name in suiteFiles) {
+        expect(
+          File('integration_test/$name').existsSync(),
+          isTrue,
+          reason: '$name is part of the release gate',
+        );
       }
     });
 
@@ -501,8 +730,8 @@ void main() {
         gate,
         contains('inputs.run_integration_tests == true'),
         reason:
-            'The dispatch input must still be able to start the FULL suite on '
-            'demand (a push only runs the release-critical subset).',
+            'The dispatch input must still be able to start the suite on '
+            'demand (a push and a nightly already run it).',
       );
       expect(
         integration,
@@ -1066,6 +1295,54 @@ void main() {
         isTrue,
         reason: 'CI installs with `npm ci`, which requires a lockfile.',
       );
+    });
+
+    test('every Pro-account E2E file is in the runner PRO_FILES list', () {
+      // The runner picks the account by NAME, from a hand-maintained list.
+      // A Pro file that is missing from it runs against the FREE account and
+      // fails on paywall copy — a failure that reads like a product bug and
+      // is not one.
+      //
+      // This used to be a silent trap because the full suite only ran on a
+      // manual dispatch. Now that EVERY file runs on EVERY push, a forgotten
+      // entry breaks every push, so the list is pinned against the source.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+      final declared = RegExp(
+        r'^PRO_FILES="([^"]*)"',
+        multiLine: true,
+      ).firstMatch(runner);
+      expect(
+        declared,
+        isNotNull,
+        reason: 'the runner must declare PRO_FILES',
+      );
+      final listed = declared!.group(1)!.trim().split(RegExp(r'\s+')).toSet();
+
+      // Every file that signs in with the Pro account.
+      final proFiles = <String>{};
+      for (final f
+          in Directory('integration_test').listSync().whereType<File>()) {
+        if (!f.path.endsWith('_test.dart')) continue;
+        if (f.readAsStringSync().contains('TestAccount.pro')) {
+          proFiles.add(f.uri.pathSegments.last);
+        }
+      }
+      expect(
+        proFiles,
+        isNotEmpty,
+        reason: 'the suite must still exercise the Pro account',
+      );
+
+      for (final name in proFiles) {
+        expect(
+          listed,
+          contains(name.replaceFirst('.dart', '')),
+          reason:
+              '$name signs in with TestAccount.pro, so the runner must give it '
+              'the Pro account. Without this entry it runs against the free '
+              'account and fails on paywall copy.',
+        );
+      }
     });
 
     test('production rules deploy is dispatch-only and dry-run first', () {
