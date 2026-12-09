@@ -560,6 +560,25 @@ else
   TEST_FILES=$(ls integration_test/*_test.dart)
 fi
 
+# Record EXACTLY which files this run was scoped to, BEFORE the first file
+# runs, so the report generator can tell the two apart:
+#
+#   * a file that was NOT selected  -> not a failure, just not in this run
+#   * a file that WAS selected but produced no result -> an ERROR
+#
+# The report used to assume the run covered every file in integration_test/,
+# so a subset run (the master-push release gate) marked the 22 unselected
+# files as INTERRUPTED — a false red — while still reporting "0 failed,
+# 0 skipped" and exiting 0. The manifest gives the report the real scope.
+#
+# It is written here, before anything can fail, so even an aborted run leaves
+# the scope behind for the report to read.
+#
+# `$TEST_FILES` is expanded WITHOUT quotes on purpose: the helper takes one
+# file per argument, and a single joined string would become one line.
+bash tool/write_e2e_scope_manifest.sh build/report/selected_files.txt $TEST_FILES
+echo "Scope manifest: build/report/selected_files.txt ($(wc -l < build/report/selected_files.txt) file(s))"
+
 FLUTTER_EXIT=0
 EMULATOR_DEAD=0
 DEAD_SINCE=""

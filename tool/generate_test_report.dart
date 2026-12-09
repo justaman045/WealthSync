@@ -6,6 +6,7 @@
 //   dart run tool/generate_test_report.dart \
 //     --unit=build/report/unit.json \
 //     --integration=parts/a.json,parts/b.json \
+//     --selected=build/report/selected_files.txt \
 //     --screenshots=build/report/screenshots \
 //     --out=build/report/report.html
 //
@@ -13,8 +14,29 @@
 // `flutter test` invocation); each file is parsed independently so test IDs
 // that restart across runs never collide.
 //
-// All arguments are optional; missing inputs produce a report with a "no data"
-// note and exit code 0 (so CI artifacts are still uploaded on red runs).
+// --selected points at the scope manifest the E2E runner writes: the exact
+// list of files the run was supposed to cover. It matters because a master
+// push runs a SUBSET of integration_test/ — without the manifest the report
+// cannot tell "not selected for this run" from "selected but never executed",
+// and it used to guess wrong in the dangerous direction.
+//
+// All arguments are optional; a report built with NO arguments produces a
+// "no data" note and exit code 0 (so CI artifacts are still uploaded on red
+// runs). An argument that IS given but points at a missing file is a missing
+// RESULT, and that is an error — see below.
+//
+// EXIT CODE: the tool exits 1 when it finds a problem it cannot explain
+// away — a scope manifest that is missing, a requested results file that is
+// missing, an integration file INSIDE the scope that produced no result, or
+// a failing integration test. The report is still written first, so the
+// artifact explains itself.
+//
+// WHY the exit code matters: the report is the artefact a human (or an agent)
+// reads before trusting a release. It used to render "INTERRUPTED / not
+// executed" rows that were counted by NOTHING — the summary said "0 failed,
+// 0 skipped" and the process exited 0. A report that screams that 22 files
+// never ran while reporting success is exactly the false green this tool
+// exists to prevent.
 
 import 'dart:convert';
 import 'dart:io';
@@ -27,6 +49,43 @@ class _TestResult {
   int timeMs = 0;
   String? error;
   String? stackTrace;
+}
+
+/// The outcome of one report generation.
+///
+/// [errors] is the list of problems that make the run untrustworthy. It is
+/// non-empty exactly when the process must exit non-zero.
+class ReportOutcome {
+  const ReportOutcome({
+    required this.passed,
+    required this.failed,
+    required this.skipped,
+    required this.interrupted,
+    required this.outOfScope,
+    required this.errors,
+    required this.html,
+  });
+
+  final int passed;
+  final int failed;
+  final int skipped;
+
+  /// Files that were INSIDE the run's scope but produced no test result.
+  ///
+  /// This is an error, never a formality: the runner selected them, so the
+  /// run was supposed to cover them.
+  final int interrupted;
+
+  /// Files that exist in integration_test/ but were not part of this run.
+  ///
+  /// Not an error — the master-push release gate deliberately runs a subset.
+  /// They are reported so nobody wonders where they went.
+  final List<String> outOfScope;
+
+  final List<String> errors;
+  final String html;
+
+  bool get hasErrors => errors.isNotEmpty;
 }
 
 Future<List<_TestResult>> _parseResults(String path, {String? suiteLabel}) async {
@@ -158,21 +217,31 @@ String _escapeHtml(String s) => s
     .replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;');
 
-Future<void> main(List<String> args) async {
-  String argValue(String flag) {
-    final prefix = '$flag=';
-    for (final a in args) {
-      if (a.startsWith(prefix)) return a.substring(prefix.length);
-    }
-    return '';
-  }
-
-  final unitPath = argValue('--unit');
-  final integrationPath = argValue('--integration');
-  final screenshotsDir = argValue('--screenshots');
-  final outPath = argValue('--out');
+/// Builds the report and reports every problem it found.
+///
+/// Split out of `main` so a unit test can exercise it directly. The report is
+/// the artefact a human reads before trusting a release, so its own failure
+/// modes need a test rather than a CI run to reveal them.
+Future<ReportOutcome> buildReport({
+  required String unitPath,
+  required String integrationPath,
+  required String screenshotsDir,
+  required String selectedPath,
+  String integrationTestDir = 'integration_test',
+}) async {
+  final errors = <String>[];
 
   final unitResults = unitPath.isEmpty ? <_TestResult>[] : await _parseResults(unitPath);
+  // A requested results file that is not there is a missing result, not a
+  // report with nothing to say. Say so instead of quietly rendering an
+  // empty section.
+  if (unitPath.isNotEmpty && !File(unitPath).existsSync()) {
+    errors.add(
+      'The unit results file is missing: $unitPath. The unit suite produced '
+      'no report, so its result cannot be claimed as green.',
+    );
+  }
+
   final integrationResults = <_TestResult>[];
   if (integrationPath.isNotEmpty) {
     for (final p in integrationPath.split(',')) {
@@ -190,19 +259,62 @@ Future<void> main(List<String> args) async {
     }
   }
 
-  // Files in integration_test/ that produced no JSON reporter output (the
-  // emulator died, or the suite was skipped) are rendered as INTERRUPTED rows
-  // so the report reflects the full suite instead of silently dropping files.
-  final expectedSuites = <String>[];
-  final integrationTestDir = Directory('integration_test');
-  if (integrationTestDir.existsSync()) {
-    for (final entry in integrationTestDir.listSync(followLinks: false)) {
+  // Every file that exists in integration_test/.
+  final allSuiteFiles = <String>[];
+  final testDir = Directory(integrationTestDir);
+  if (testDir.existsSync()) {
+    for (final entry in testDir.listSync(followLinks: false)) {
       if (entry is File && entry.path.endsWith('_test.dart')) {
-        expectedSuites.add(entry.uri.pathSegments.last);
+        allSuiteFiles.add(entry.uri.pathSegments.last);
       }
     }
-    expectedSuites.sort();
+    allSuiteFiles.sort();
   }
+
+  // THE SCOPE OF THE RUN.
+  //
+  // The scope manifest (written by tool/run_integration_tests.sh before the
+  // first file runs) names the files the run was supposed to cover. Without
+  // it the scope is assumed to be the whole directory — which is wrong for
+  // the master-push release gate, that runs a four-file subset. The old
+  // assumption rendered the 22 unselected files as INTERRUPTED: a false red
+  // that also made the report look like it had 22 unexplained holes.
+  final List<String> expectedSuites;
+  final bool scopeIsExplicit;
+  if (selectedPath.isNotEmpty) {
+    final manifest = File(selectedPath);
+    if (!manifest.existsSync()) {
+      errors.add(
+        'The selected-files manifest is missing: $selectedPath. The runner '
+        'writes it before the first file runs, so its absence means the run '
+        'never got that far and no integration result can be trusted.',
+      );
+      // Best effort: fall back to the whole directory so the report still
+      // shows what it can.
+      expectedSuites = List<String>.from(allSuiteFiles);
+      scopeIsExplicit = false;
+    } else {
+      expectedSuites = manifest
+          .readAsLinesSync()
+          .map((l) => l.trim())
+          .where((l) => l.isNotEmpty)
+          .toList();
+      scopeIsExplicit = true;
+    }
+  } else {
+    expectedSuites = List<String>.from(allSuiteFiles);
+    scopeIsExplicit = false;
+  }
+
+  // Files that exist but were not part of this run. Reported, never failed.
+  final outOfScope = scopeIsExplicit
+      ? allSuiteFiles.where((f) => !expectedSuites.contains(f)).toList()
+      : <String>[];
+
+  // Files INSIDE the scope that produced no JSON reporter output (the
+  // emulator died, the file was skipped, or the runner never got to it).
+  // These are INTERRUPTED rows AND errors: the run was supposed to cover
+  // them, so their absence is a failure of the run, not a detail.
   final presentSuites = integrationResults.map((r) => r.suite).toSet();
   final providedParts = integrationPath.isEmpty
       ? <String>[]
@@ -211,15 +323,29 @@ Future<void> main(List<String> args) async {
           .map((p) => p.trim().split('/').last)
           .where((p) => p.isNotEmpty)
           .toSet();
+  final interruptedSuites = <String>[];
   for (final suite in expectedSuites) {
     if (presentSuites.contains(suite)) continue;
+    interruptedSuites.add(suite);
     final reason = providedParts.contains(suite.replaceFirst('.dart', '.json'))
         ? 'The runner reported no tests for this file.'
-        : 'Not executed — the emulator died or the suite was skipped.';
+        : 'Not executed — the runner never produced a result for this file.';
     integrationResults.add(_TestResult('not executed', suite)
       ..status = 'pending'
       ..error = reason);
   }
+  if (interruptedSuites.isNotEmpty) {
+    errors.add(
+      '${interruptedSuites.length} integration file(s) were in the run\'s scope '
+      'but produced no test result: ${interruptedSuites.join(', ')}.',
+    );
+  }
+
+  final failedIntegration = integrationResults.where((r) => r.status == 'failure').length;
+  if (failedIntegration > 0) {
+    errors.add('$failedIntegration integration test(s) failed.');
+  }
+
   final screenshots = screenshotsDir.isEmpty
       ? <Map<String, String>>[]
       : _loadScreenshots(screenshotsDir);
@@ -236,6 +362,7 @@ Future<void> main(List<String> args) async {
   final passed = count(allResults, 'success');
   final failed = count(allResults, 'failure');
   final skipped = count(allResults, 'skipped');
+  final interrupted = count(allResults, 'pending');
   final total = allResults.length;
 
   String renderRow(_TestResult test, {bool isIntegration = false}) {
@@ -286,6 +413,20 @@ Future<void> main(List<String> args) async {
         '</tr>';
   }
 
+  final errorBox = errors.isEmpty
+      ? ''
+      : '<div class="errors"><b>This report found '
+          '${errors.length} problem(s) — the run is NOT clean:</b><ul>'
+          '${errors.map((e) => '<li>${_escapeHtml(e)}</li>').join('')}'
+          '</ul></div>';
+
+  final scopeNote = outOfScope.isEmpty
+      ? ''
+      : '<p class="empty">${outOfScope.length} file(s) in '
+          '<code>integration_test/</code> were <b>not part of this run</b> '
+          'and were therefore not executed — they are not failures: '
+          '${_escapeHtml(outOfScope.join(', '))}.</p>';
+
   final buffer = StringBuffer()
     ..writeln('<!DOCTYPE html>')
     ..writeln('<html lang="en"><head><meta charset="utf-8">')
@@ -299,12 +440,16 @@ Future<void> main(List<String> args) async {
         'background:#fff;box-shadow:0 1px 3px rgba(0,0,0,.1)}'
         '.summary b{font-size:20px}.summary .g{color:#16a34a}'
         '.summary .r{color:#dc2626}.summary .y{color:#d97706}'
+        '.summary .p{color:#7c3aed}'
+        '.errors{background:#fef2f2;border-left:4px solid #dc2626;padding:12px 16px;'
+        'border-radius:6px;margin:16px 0;color:#7f1d1d}'
+        '.errors ul{margin:6px 0 0 18px}'
         'table{border-collapse:collapse;width:100%;background:#fff;'
         'box-shadow:0 1px 3px rgba(0,0,0,.1);border-radius:8px;overflow:hidden}'
         'th,td{padding:8px 10px;border-bottom:1px solid #e5e7eb;text-align:left;'
         'vertical-align:top}th{background:#f3f4f6;font-size:12px;text-transform:uppercase}'
         'tr.failure td{background:#fef2f2}tr.success td{background:#f0fdf4}'
-        'tr.skipped td{background:#fefce8}'
+        'tr.skipped td{background:#fefce8}tr.pending td{background:#f5f3ff}'
         '.badge{display:inline-block;padding:2px 8px;border-radius:9999px;'
         'color:#fff;font-size:12px;font-weight:600}'
         '.badge.pass{background:#16a34a}.badge.fail{background:#dc2626}'
@@ -320,11 +465,13 @@ Future<void> main(List<String> args) async {
         '.empty{color:#6b7280;font-style:italic}'
         '</style></head><body>')
     ..writeln('<h1>WealthSync Test Report</h1>')
+    ..writeln(errorBox)
     ..writeln('<div class="summary">'
         '<b>$total</b> tests &mdash; '
         '<b class="g">$passed passed</b> &middot; '
         '<b class="r">$failed failed</b> &middot; '
-        '<b class="y">$skipped skipped</b>'
+        '<b class="y">$skipped skipped</b> &middot; '
+        '<b class="p">$interrupted interrupted</b>'
         '</div>');
 
   if (integrationResults.isEmpty) {
@@ -336,6 +483,7 @@ Future<void> main(List<String> args) async {
           ' (${count(integrationResults, 'success')}/'
           '${integrationResults.length} passed, '
           '${screenshots.length} screenshot(s))</h2>')
+      ..writeln(scopeNote)
       ..writeln('<table><tr><th>Result</th><th>File</th><th>Test</th>'
           '<th>Time</th><th>Details</th></tr>');
     for (final t in integrationResults) {
@@ -364,9 +512,61 @@ Future<void> main(List<String> args) async {
         'on ${DateTime.now().toIso8601String()}.</p>')
     ..writeln('</body></html>');
 
+  return ReportOutcome(
+    passed: passed,
+    failed: failed,
+    skipped: skipped,
+    interrupted: interrupted,
+    outOfScope: outOfScope,
+    errors: errors,
+    html: buffer.toString(),
+  );
+}
+
+/// The process exit code for a report.
+///
+/// 1 when the report found a problem it cannot explain away, 0 otherwise.
+///
+/// This is the mapping that turns a bad report into a red CI job, so it is a
+/// named function rather than an inline conditional: the rule "a report that
+/// found a problem must not exit 0" is worth a test of its own, and it used
+/// to not exist at all — the generator always exited 0, so an interrupted
+/// integration file could not fail the build.
+int exitCodeFor(ReportOutcome outcome) => outcome.hasErrors ? 1 : 0;
+
+Future<void> main(List<String> args) async {
+  String argValue(String flag) {
+    final prefix = '$flag=';
+    for (final a in args) {
+      if (a.startsWith(prefix)) return a.substring(prefix.length);
+    }
+    return '';
+  }
+
+  final unitPath = argValue('--unit');
+  final integrationPath = argValue('--integration');
+  final screenshotsDir = argValue('--screenshots');
+  final outPath = argValue('--out');
+  final selectedPath = argValue('--selected');
+
+  final outcome = await buildReport(
+    unitPath: unitPath,
+    integrationPath: integrationPath,
+    screenshotsDir: screenshotsDir,
+    selectedPath: selectedPath,
+  );
+
   final out = File(outPath.isEmpty ? 'build/report/report.html' : outPath);
   out.parent.createSync(recursive: true);
-  await out.writeAsString(buffer.toString());
+  await out.writeAsString(outcome.html);
   stdout.writeln('Report written to ${out.path} '
-      '(${allResults.length} tests, ${screenshots.length} screenshots)');
+      '(${outcome.passed + outcome.failed + outcome.skipped + outcome.interrupted} tests, '
+      '${outcome.interrupted} interrupted, ${outcome.outOfScope.length} not in scope)');
+
+  for (final e in outcome.errors) {
+    stderr.writeln('ERROR: $e');
+  }
+  // A report that found a problem must not exit 0: the caller (the CI job)
+  // has to go red, or the problem is invisible.
+  exitCode = exitCodeFor(outcome);
 }

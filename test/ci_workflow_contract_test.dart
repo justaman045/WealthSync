@@ -947,6 +947,81 @@ void main() {
       );
     });
 
+    test('the report generator is told the real scope of the run', () {
+      // The report used to assume the run covered EVERY file in
+      // integration_test/, so a subset run (the master-push release gate)
+      // rendered the 22 unselected files as INTERRUPTED — a false red — and,
+      // worse, those INTERRUPTED rows were counted by NOTHING: the summary
+      // read "0 failed, 0 skipped" and the tool exited 0, so a run that never
+      // executed a selected file still produced a green report and a
+      // published release.
+      //
+      // The fix is a scope manifest: the runner records what it was asked to
+      // cover, and the report reads it. Both halves are pinned here.
+      final runner = File('tool/run_integration_tests.sh').readAsStringSync();
+      expect(
+        runner,
+        contains('tool/write_e2e_scope_manifest.sh'),
+        reason:
+            'The runner must write the scope through the dedicated helper. The '
+            'inline shell it replaced joined the file list into ONE line, '
+            'which matches no suite and turns every push red — and the file '
+            'still looked like an ordinary manifest on disk.',
+      );
+      expect(
+        File('tool/write_e2e_scope_manifest.sh').existsSync(),
+        isTrue,
+        reason: 'The scope manifest writer must exist.',
+      );
+      expect(
+        runner,
+        contains('selected_files.txt'),
+        reason: 'The runner must record the files the run was scoped to.',
+      );
+      // The helper is invoked through `bash` on purpose: a script that loses
+      // its executable bit (a zip round-trip, a patch applied on a filesystem
+      // that drops the mode) would otherwise fail with "permission denied"
+      // at the exact moment the scope is being recorded — before any test
+      // has run — and the whole suite would abort with no manifest.
+      expect(
+        runner,
+        contains('bash tool/write_e2e_scope_manifest.sh'),
+        reason:
+            'The runner must invoke the scope writer through `bash`, so it '
+            'does not depend on the executable bit surviving checkout.',
+      );
+
+      final integration = job('integration_test');
+      expect(
+        integration,
+        contains('--selected=build/report/selected_files.txt'),
+        reason:
+            'The report step must be given the scope manifest. Without it the '
+            'generator falls back to assuming the whole suite ran.',
+      );
+    });
+
+    test('a report with a problem fails the integration job', () {
+      // The generator exits 1 when it finds a problem. The step runs with
+      // `if: always()` so it still runs on a red suite — and its non-zero
+      // exit is what turns "an in-scope file never produced a result" into a
+      // red job, which is what stops the release.
+      final integration = job('integration_test');
+      expect(
+        integration,
+        contains('dart run tool/generate_test_report.dart'),
+        reason: 'The report step must exist and must be the one that fails.',
+      );
+      final generator = File('tool/generate_test_report.dart').readAsStringSync();
+      expect(
+        generator,
+        contains('exitCode = exitCodeFor(outcome)'),
+        reason:
+            'The generator must propagate its verdict to the process exit '
+            'code — a report that found a problem has to fail the job.',
+      );
+    });
+
     test('the release smoke test installs the built artifact', () {
       final smoke = job('android_smoke');
       expect(smoke, contains('bash tool/smoke_release_apk.sh'));

@@ -407,9 +407,16 @@ jobs:
           name: unit-test-report
           path: build/report
 
+      # `--selected` is the scope manifest the runner wrote: the exact files
+      # this run was supposed to cover. Without it the report assumes the whole
+      # integration_test/ directory was in scope, so a subset run renders the
+      # unselected files as INTERRUPTED — a false red — and (worse) the
+      # INTERRUPTED rows were counted by nothing, so the report still exited 0
+      # and the release published. The generator now fails when a file INSIDE
+      # the scope produced no result, and this step's exit code fails the job.
       - name: Generate combined test report
         if: always()
-        run: dart run tool/generate_test_report.dart --unit=build/report/unit.json --integration="$(ls build/report/parts/*.json 2>/dev/null | paste -sd,)" --screenshots=build/report/screenshots --out=build/report/report.html
+        run: dart run tool/generate_test_report.dart --unit=build/report/unit.json --integration="$(ls build/report/parts/*.json 2>/dev/null | paste -sd,)" --selected=build/report/selected_files.txt --screenshots=build/report/screenshots --out=build/report/report.html
 
       - name: Upload integration test report
         if: always()
