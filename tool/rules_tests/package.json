@@ -9,7 +9,7 @@
   },
   "dependencies": {
     "@firebase/rules-unit-testing": "6.0.0",
-    "firebase": "13.4.0",
+    "firebase": "13.5.1",
     "firebase-tools": "15.38.1"
   },
   "overrides": {
